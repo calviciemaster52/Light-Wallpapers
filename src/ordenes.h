@@ -5,7 +5,7 @@
 
 enum { OR_NEXT, OR_BACK, OR_PAUSE, OR_ADD, OR_FOLDER, OR_LINK, OR_BRING, OR_SURPRISE, OR_CUSTOM, OR_CREATE, OR_BLANK, OR_SOUND, OR_VOLUME, OR_FPS, OR_ROTATE, OR_SAVER, OR_BALANCED, OR_BEST, OR_STILL, OR_SILENT, OR_GUIDES,
     OR_HOME, OR_GALLERY, OR_SCREENS, OR_SETTINGS, OR_PERF, OR_LOOKS, OR_PALE, OR_NIGHT, OR_CHANCE, OR_ABOUT, OR_BACKUP, OR_RESTORE, OR_UPDATE, OR_BUG, OR_FILES, OR_SHORTCUT, OR_MINE,
-    OR_ICONS, OR_TASKBAR, OR_DARK, OR_ACCENT, OR_GLASS, OR_WINANIM, OR_BOOT, OR_BATTERY, OR_GAMES, OR_RIGHT, OR_SYNC, OR_RANDOM, OR_KEYS, OR_SAVERSCREEN, OR_MUSIC, OR_YIELD, OR_MOUSE, OR_COVERED, OR_ONLYDESK, OR_LOOP, OR_NEWS };
+    OR_ICONS, OR_TASKBAR, OR_DARK, OR_ACCENT, OR_GLASS, OR_WINANIM, OR_BOOT, OR_BATTERY, OR_GAMES, OR_RIGHT, OR_SYNC, OR_RANDOM, OR_KEYS, OR_SAVERSCREEN, OR_MUSIC, OR_YIELD, OR_MOUSE, OR_COVERED, OR_ONLYDESK, OR_LOOP, OR_NEWS, OR_HINTS, OR_SIZE };
 
 // setting: su sitio en kSettings, si es un interruptor; reverse: su nombre ya es una negación; bias: cuál sale antes cuando dos quedan empatadas.
 struct OrderDef { int id; const wchar_t *icon, *es, *en, *more; int setting = -1; bool reverse = false; float bias = 0; };
@@ -32,7 +32,7 @@ static const OrderDef kOrders[] = {
     {OR_SILENT, L"\xE9CE", L"¿Por qué no se oye mi fondo?", L"Why can't I hear my wallpaper?", L"hay sonido oir suena silent sound"},
     {OR_GUIDES, L"\xE7BE", L"Guías paso a paso", L"Step-by-step guides", L"ayuda ayudame aprender tutorial enseñame enséñame funciona usar empezar principiante instrucciones manual help learn teach start beginner", -1, false, .01f},
     {OR_HOME, L"\xE80F", L"Ir a Inicio: tus fondos", L"Go to Home: your wallpapers", L"biblioteca principal portada library main"},
-    {OR_GALLERY, L"\xE8F1", L"Ir a la Galería", L"Go to the Gallery", L"gratis descargar mas explorar hechos comunidad compartir free browse more share"},
+    {OR_GALLERY, L"\xE8F1", L"Ir a la Galería", L"Go to the Gallery", L"gratis descargar mas explorar hechos comunidad compartir subir cuenta perfil entrar votar resena free browse more share upload account profile sign vote review"},
     {OR_SCREENS, L"\xE7F4", L"Ir a Pantallas", L"Go to Screens", L"monitor monitores pantalla dos segunda segundo varias monitors second display"},
     {OR_SETTINGS, L"\xE713", L"Ir a Ajustes", L"Go to Settings", L"configuracion configurar opciones preferencias options preferences"},
     {OR_PERF, L"\xE945", L"Ajustes de rendimiento", L"Performance settings", L"grafica gpu bateria programas card"},
@@ -69,4 +69,6 @@ static const OrderDef kOrders[] = {
     {OR_ONLYDESK, L"\xE7C4", L"Animar solo sin ventanas", L"Animate only without windows", L"escritorio libre", 0, true},
     {OR_LOOP, L"\xE8EE", L"Suavizar el bucle al añadir", L"Smooth loop when adding", L"corte repetir salto repeat cut", 1},
     {OR_NEWS, L"\xE895", L"Avisar de versiones nuevas", L"Tell me about new versions", L"notificar notify", 22},
+    {OR_HINTS, L"\xE765", L"Ver las teclas útiles", L"See the handy keys", L"lista atajos cuales son que hay rapidas list which hotkeys"},
+    {OR_SIZE, L"\xE8D3", L"Agrandar letras y botones", L"Bigger text and buttons", L"tamaño grande pequeño letra texto ver mejor zoom escala size larger small font scale"},
 };

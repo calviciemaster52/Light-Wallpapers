@@ -205,7 +205,9 @@ static bool Slurp(const std::wstring& p, std::string& d) {
 bool ReadCreation(const std::wstring& path, Creation& c) { std::string d; return Slurp(path, d) && ParseCreation(d, c); }
 bool SaveCreation(const std::wstring& path, const Creation& c) {      // primero aparte: si algo falla, la anterior sigue intacta
     auto d = PackCreation(c), back = std::string(); Creation t; if (d.size() > kMaxFile || !ParseCreation(d, t)) return false; auto tmp = path + L".parcial"; HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); if (f == INVALID_HANDLE_VALUE) return false;
-    DWORD n = 0; bool ok = WriteFile(f, d.data(), (DWORD)d.size(), &n, nullptr) && n == d.size(); CloseHandle(f); ok = ok && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING); if (!ok) DeleteFileW(tmp.c_str()); return ok;
+    DWORD n = 0; bool ok = WriteFile(f, d.data(), (DWORD)d.size(), &n, nullptr) && n == d.size() && FlushFileBuffers(f); DWORD why = ok ? 0 : GetLastError(); CloseHandle(f);      // sin volcarlo, un corte de luz justo después deja el nombre nuevo con el contenido en blanco
+    for (int k = 0; ok && !(ok = MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0); k++) { why = GetLastError(); if (k == 20 || (why != ERROR_ACCESS_DENIED && why != ERROR_SHARING_VIOLATION)) break; Sleep(25); ok = true; }      // un antivirus o quien lo esté leyendo pueden tener cogida la anterior un instante
+    if (!ok) { DeleteFileW(tmp.c_str()); Log(L"No se pudo guardar %s, error %lu", path.c_str(), why); } return ok;
 }
 std::wstring CreationPath(const std::wstring& name) { return LibraryDir() + name + L".crea"; }
 
@@ -262,5 +264,5 @@ std::wstring TouchPath(const std::wstring& id) { std::wstring f; for (auto c : i
 Creation NewTouch() { Creation c; auto l = NewLayer(LY_BACK); l.v[V_STYLE] = 7; l.v[V_C1] = 0; c.layers.push_back(l); return c; }
 bool Touched(const Creation& c) { if (c.layers.size() > 1) return true; if (c.layers.empty()) return false; auto& l = c.layers[0]; for (auto& f : l.fx) if (f.on) return true; auto v = l.v; return v[V_FLIPX] > .5f || v[V_FLIPY] > .5f || v[V_SIZE] != 1 || v[V_TURN] || v[V_X] != .5f || v[V_Y] != .5f || v[V_C1] != 0; }
 bool ReadTouch(const std::wstring& id, Creation& c) { auto p = TouchPath(id); return Exists(p) && ReadCreation(p, c) && c.layers[0].style() == 7; }
-void SaveTouch(const std::wstring& id, const Creation& c) { auto p = TouchPath(id); if (Touched(c) || !c.layers[0].fx.empty()) SaveCreation(p, c); else DeleteFileW(p.c_str()); }
+bool SaveTouch(const std::wstring& id, const Creation& c) { auto p = TouchPath(id); return Touched(c) || !c.layers[0].fx.empty() ? SaveCreation(p, c) : DeleteFileW(p.c_str()) || !Exists(p); }
 bool TouchMoves(const std::wstring& id) { Creation c; if (!ReadTouch(id, c)) return false; if (c.layers.size() > 1) return true; for (auto& f : c.layers[0].fx) if (f.on && kFx[f.id].live) return true; return !c.layers[0].keys.empty() || !c.layers[0].code.empty(); }

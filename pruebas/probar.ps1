@@ -2,59 +2,23 @@
 # y mira que nada se cierre solo. Las imágenes quedan en pruebas\salida. No toca los ajustes de quien lo ejecuta.
 param([string]$Exe = "dist\LightWallpapers.exe")
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-Add-Type @'
-using System; using System.Runtime.InteropServices;
-public static class Win {
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t);
-  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr w, uint m, IntPtr a, IntPtr b);
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out RECT r);
-  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint f);
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w, int c);
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
-  [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
-  public struct RECT { public int L, T, R, B; }
-}
-'@
-$salida = Join-Path $PSScriptRoot 'salida'; $sitio = Join-Path $PSScriptRoot 'sitio'
-Remove-Item $salida, $sitio -Recurse -Force -ErrorAction Ignore
-New-Item $salida, $sitio, "$sitio\fondos" -ItemType Directory | Out-Null
-Copy-Item $Exe "$sitio\LightWallpapers.exe"; New-Item "$sitio\config.ini" | Out-Null      # con un config.ini al lado es portátil
-$app = "$sitio\LightWallpapers.exe"; $env:FONDO_PRUEBA = '1'; $env:FONDO_VISIBLE = '1'; $env:FONDO_TRAZA = '1'; $env:FONDO_IDIOMA = 'es'; $env:FONDO_CARPETA = Join-Path $PSScriptRoot 'salida_copia'; Remove-Item $env:FONDO_CARPETA -Recurse -Force -ErrorAction Ignore; New-Item $env:FONDO_CARPETA -ItemType Directory | Out-Null
-try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -WarningAction Ignore } catch { Write-Host "Pantalla de serie: $_" }
-$fallos = [System.Collections.Generic.List[string]]::new()
+. "$PSScriptRoot\comun.ps1"
+$sitio = Join-Path $PSScriptRoot 'sitio'; Sitio $sitio; $app = "$sitio\LightWallpapers.exe"; $env:FONDO_TRAZA = '1'
+$env:FONDO_CARPETA = Join-Path $PSScriptRoot 'salida_copia'; Remove-Item $env:FONDO_CARPETA -Recurse -Force -ErrorAction Ignore; New-Item $env:FONDO_CARPETA -ItemType Directory | Out-Null
 
 function Ejecutar([string[]]$con, [int]$segundos = 60) {
   $p = Start-Process $app $con -PassThru; if (!$p.WaitForExit($segundos * 1000)) { $p.Kill(); return 'sin respuesta' }; $p.ExitCode
 }
-function Comprobar([string]$que, [bool]$bien, $dato = '') { Write-Host ("{0}  {1} {2}" -f $(if ($bien) { 'bien ' } else { 'FALLO' }), $que, $dato); if (!$bien) { $fallos.Add("$que $dato"); Write-Host "::error::$que $dato" } }
-# Una imagen vale si no es de un solo color.
-function Variada([string]$f) {
-  if (!(Test-Path $f)) { return $false }; $b = [Drawing.Bitmap]::new($f); $v = @{}
-  for ($y = 1; $y -lt 24; $y++) { for ($x = 1; $x -lt 24; $x++) { $v[$b.GetPixel($b.Width * $x / 24, $b.Height * $y / 24).ToArgb()] = 1 } }; $b.Dispose(); $v.Count -gt 6
-}
-function Foto([IntPtr]$w, [string]$nombre) {
-  $r = [Win+RECT]::new(); [void][Win]::GetWindowRect($w, [ref]$r); if ($r.R -le $r.L) { Write-Host "no hay ventana para $nombre"; return }; $b = [Drawing.Bitmap]::new($r.R - $r.L, $r.B - $r.T); $g = [Drawing.Graphics]::FromImage($b)
-  $g.CopyFromScreen($r.L, $r.T, 0, 0, $b.Size); $g.Dispose(); $b.Save("$salida\$nombre.png"); $b.Dispose()
-}
+function Variada([string]$f) { if (!(Test-Path $f)) { return $false }; $b = [Drawing.Bitmap]::new($f); $n = Colores $b; $b.Dispose(); $n -gt 6 }
 # Traduce las direcciones de un cierre inesperado a nombres, con el mapa que deja el compilador
 function Explicar {
   $l = @(Select-String -Path "$sitio\registro.txt" -Pattern 'cierre inesperado' -Encoding utf8 -ErrorAction Ignore | Select-Object -Last 4); if (!$l.Count -or !(Test-Path build\programa.map)) { return }
   $m = foreach ($x in Get-Content build\programa.map) { if ($x -match '^\s*0001:[0-9a-f]+\s+(\S+)\s+([0-9a-f]{16})') { [pscustomobject]@{ a = [Convert]::ToInt64($Matches[2], 16) - 0x140000000; n = $Matches[1] } } }; $m = @($m | Sort-Object a)
   foreach ($x in $l) { Write-Host $x.Line; foreach ($h in [regex]::Matches($x.Line, ' ([0-9a-f]+)(?= |$)')) { $d = [Convert]::ToInt64($h.Groups[1].Value, 16); $lo = 0; $hi = $m.Count - 1; while ($lo -lt $hi) { $k = [int][Math]::Ceiling(($lo + $hi) / 2); if ($m[$k].a -le $d) { $lo = $k } else { $hi = $k - 1 } }; Write-Host ("   {0:x} {1} +{2:x}" -f $d, $m[$lo].n, ($d - $m[$lo].a)) } }
 }
-function Ventana([string]$clase, [int]$segundos = 20) { for ($i = 0; $i -lt $segundos * 10; $i++) { $w = [Win]::FindWindowW($clase, [NullString]::Value); if ($w -ne [IntPtr]::Zero) { return $w }; Start-Sleep -Milliseconds 100 }; [IntPtr]::Zero }
-# Delante de todo y siempre del mismo tamaño, para que nada la tape en las fotos.
-function Delante([IntPtr]$w) { $f = [Win]::GetForegroundWindow(); if ($f -ne $w -and $f -ne [IntPtr]::Zero) { [void][Win]::ShowWindow($f, 6) }; [void][Win]::SetWindowPos($w, [IntPtr](-1), 0, 0, 1280, 720, 0x50) }
-function Pulsar([IntPtr]$w, [int]$x, [int]$y) { $l = [IntPtr](($y -shl 16) -bor $x); foreach ($m in 0x200, 0x201, 0x202) { [void][Win]::PostMessageW($w, $m, [IntPtr]::Zero, $l); Start-Sleep -Milliseconds 120 } }
-function Cerrar([IntPtr]$w, $p) { [void][Win]::PostMessageW($w, 0x10, 0, 0); $p.WaitForExit(8000) }
 
 # El primer día, con la biblioteca vacía: los primeros pasos, y el segundo lleva a la galería
-$p = Start-Process $app '--panel' -PassThru; $w = Ventana 'LightWallpapersPanelPrueba'
-if ($w -ne [IntPtr]::Zero) { Delante $w; Start-Sleep 6; Foto $w 'panel_0primer_dia'; Comprobar 'el primer día' ((Variada "$salida\panel_0primer_dia.png") -and !$p.HasExited); [void](Cerrar $w $p) }; if (!$p.HasExited) { $p.Kill() }
+$v = Abrir $sitio '--panel'; Comprobar 'el primer día' ((Foto $v.w 'panel_0primer_dia' 1500) -ge 0 -and !$v.p.HasExited); $null = Cerrar $v
 
 foreach ($e in 'ondas', 'cosmos', 'aurora', 'esfera', 'lluvia') {
   $f = "$salida\escena_$e.jpg"; $c = Ejecutar @('--captura', "escena:$e", "`"$f`"", '8', '960', '540'); Comprobar "escena $e" (($c -eq 0) -and (Variada $f)) "($c)"
@@ -115,41 +79,40 @@ $van = 0..23 | ForEach-Object { $p = Start-Process $app @('--importar', "`"$siti
 Comprobar '24 escenas dañadas' (!$malas.Count) ($malas -join ', '); Get-ChildItem "$sitio\fondos" -Filter 'Lago de prueba*' | Remove-Item
 
 # Cada página del panel: se pulsa su nombre arriba y se mira que pinte algo.
-function Recorrer([IntPtr]$w) {
-  $n = 0; foreach ($q in @(@(182, 'crear'), @(263, 'galeria'), @(363, 'personalizar'), @(478, 'pantallas'), @(563, 'ajustes'), @(652, 'acerca'))) { $n++; Pulsar $w $q[0] 32; Start-Sleep -Milliseconds 2200; Foto $w "panel_$n$($q[1])"; Comprobar "página $($q[1])" (Variada "$salida\panel_$n$($q[1]).png") }
-  # Marcar un fondo: sale la barra de «elegidos»
+function Recorrer($v) {
+  $w = $v.w; $n = 0; foreach ($q in 'Crear', 'Galería', 'Personalizar', 'Pantallas', 'Ajustes', 'Acerca de') { $n++; $ok = Pulsar $w $q; Comprobar "página $q" ($ok -and (Foto $w "panel_$n$($q.ToLower().Replace('í', 'i').Replace(' ', '_'))" 1500) -ge 0) }
   # Como un lector de pantalla: qué botones se anuncian y si se dejan pulsar
-  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $raiz = [Windows.Automation.AutomationElement]::FromHandle($w); function Oir { Start-Sleep -Milliseconds 1500; @($raiz.FindAll('Children', [Windows.Automation.Condition]::TrueCondition)) }
-  Pulsar $w 108 32; Start-Sleep 2; $null = Oir; $v = Oir; $nombres = @($v | ForEach-Object { $_.Current.Name }); Write-Host "Se anuncia: $($nombres[0..40] -join ' | ')"; Comprobar 'el lector de pantalla ve los botones' (($nombres -contains 'Ajustes') -and ($nombres -contains 'Ordenar') -and @($nombres -like '*Añadir*').Count)
-  $b = $v | Where-Object { $_.Current.Name -eq 'Ajustes' } | Select-Object -First 1; if ($b) { $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 2; $v = Oir; Comprobar 'el lector de pantalla pulsa' (@($v | Where-Object { $_.Current.Name -like 'Fluidez*' -or $_.Current.Name -like 'Pausar fondo*' }).Count -gt 0) (($v | Select-Object -First 14 | ForEach-Object { $_.Current.Name }) -join ' | ') }
-  Pulsar $w 108 32; Start-Sleep 3; [void][Win]::SetForegroundWindow($w); foreach ($k in @(17, 0), @(65, 0), @(65, 2), @(17, 2)) { [Win]::keybd_event($k[0], 0, $k[1], [UIntPtr]::Zero); Start-Sleep -Milliseconds 150 }; Start-Sleep 2; Foto $w 'panel_7elegidos'; [void][Win]::PostMessageW($w, 0x100, [IntPtr]27, 0); Start-Sleep 1; Comprobar 'Escape quita las marcas sin cerrar' ([Win]::FindWindowW('LightWallpapersPanelPrueba', [NullString]::Value) -ne [IntPtr]::Zero)
-  # Un fondo de la casa, desde la galería: se guarda y se pone
-  Pulsar $w 263 32; Start-Sleep 4; for ($i = 0; $i -lt 4; $i++) { [void][Win]::PostMessageW($w, 0x20A, [IntPtr](-120 -shl 16), [IntPtr]((400 -shl 16) -bor 400)) }; Start-Sleep 2; Foto $w 'panel_7casa'; $van = @(Get-ChildItem "$sitio\fondos" -Filter '*.crea').Count; Pulsar $w 160 480; Start-Sleep 4; Comprobar 'poner uno de la casa' (@(Get-ChildItem "$sitio\fondos" -Filter '*.crea').Count -gt $van)
-  # Copia de seguridad y vuelta: se hace, se borra el fondo y se recupera
-  $y = 623; Pulsar $w 615 32; Start-Sleep 2; Pulsar $w 165 $y; $copia = $null
-  for ($i = 0; $i -lt 40 -and !$copia; $i++) { Start-Sleep -Milliseconds 500; $copia = Get-Item "$env:FONDO_CARPETA\Light Wallpapers *" -ErrorAction Ignore | Where-Object { Test-Path "$_\config.ini" } }; Start-Sleep 2
-  Comprobar 'hacer una copia' ($copia -and (Test-Path "$copia\LightWallpapers.exe") -and (Get-ChildItem "$copia\fondos" -Filter 'foto*'))
+  $null = Pulsar $w 'Inicio'; Comprobar 'el lector de pantalla ve los botones' ((Buscar $w 'Ajustes') -and (Buscar $w 'Ordenar') -and (Buscar $w '*Añadir*')) (Textos $w)
+  $b = Buscar $w 'Ajustes'; if ($b) { $b.e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); Comprobar 'el lector de pantalla pulsa' (Sale $w '*60 fps*') $leido }
+  # Marcar un fondo con su círculo: sale la barra de «elegidos» y Escape la quita
+  $null = Pulsar $w 'Inicio'; for ($i = 0; $i -lt 10; $i++) { $q = Buscar $w 'foto*' 1; if ($q -and $q.y -gt 90 -and $q.y -lt 600) { break }; Rueda $w }; if ($q) { Raton $w 0x200 ($q.x + 60) ($q.y + 60); Start-Sleep -Milliseconds 500; Punto $w ($q.x + 24) ($q.y + 24) }; Comprobar 'marcar un fondo' ($q -and (Sale $w '*1 elegido*')) $leido; $null = Foto $w 'panel_7elegidos'
+  Tecla $w 27; Comprobar 'Escape quita las marcas sin cerrar' ((Esperar { (Textos $w) -notlike '*1 elegido*' }) -and !$v.p.HasExited)
+  # Supr con el ratón encima: pregunta antes, y Escape lo deja como estaba
+  $van = @(Get-ChildItem "$sitio\fondos" -Filter 'foto*').Count; if ($q) { Raton $w 0x200 ($q.x + 70) ($q.y + 70); Start-Sleep -Milliseconds 400; Tecla $w 0x2E }; $ok = $q -and (Sale $w '*Enviar a la papelera*Cancelar*'); $visto = $leido; $null = Foto $w 'panel_7pregunta'; Tecla $w 27
+  Comprobar 'Supr pregunta y Escape no borra nada' ($ok -and (Esperar { (Textos $w) -notlike '*Enviar a la papelera*' }) -and @(Get-ChildItem "$sitio\fondos" -Filter 'foto*').Count -eq $van -and !$v.p.HasExited) $visto
+  # Un fondo de la galería de verdad, por internet: se elige, se descarga y se pone
+  $van = @(Get-ChildItem "$sitio\fondos" -Filter '*.crea').Count; $null = Pulsar $w 'Galería'; $ok = (Pulsar $w 'Vidriera' 15) -and (Pulsar $w 'Descargar y poner'); Comprobar 'descargar uno de la galería' ($ok -and (Esperar { @(Get-ChildItem "$sitio\fondos" -Filter '*.crea').Count -gt $van } 20)) $(if (!$ok) { Textos $w }); $null = Foto $w 'panel_7casa'
+  # Copia de seguridad: se hace y se borra el fondo; luego se recupera
+  $null = Pulsar $w 'Acerca de'; $ok = Pulsar $w 'Hacer una copia'; $script:copia = $null; $null = Esperar { $script:copia = Get-Item "$env:FONDO_CARPETA\Light Wallpapers *" -ErrorAction Ignore | Where-Object { (Test-Path "$_\config.ini") -and (Test-Path "$_\LightWallpapers.exe") }; [bool]$copia } 20; Start-Sleep 1
+  Comprobar 'hacer una copia' ($ok -and $copia -and (Get-ChildItem "$copia\fondos" -Filter 'foto*'))
   if ($copia) {
     $ini = Get-Content "$copia\config.ini" -Encoding unicode; Comprobar 'la copia no lleva lo propio de este PC' (($ini -match '^puesto=.') -and !($ini -match '^(actual|original|inicio)='))
-    Get-ChildItem "$sitio\fondos" -Filter 'foto*' | Remove-Item; $env:FONDO_CARPETA = "$copia"; Foto $w 'panel_8copia'
+    $null = Pulsar $w 'Acerca de'; $null = Pulsar $w 'Hacer una copia'; Comprobar 'otra el mismo día va aparte y entera' ((Esperar { Test-Path "$copia (2)\config.ini" } 20) -and (Test-Path "$copia\config.ini") -and !(Test-Path "$env:FONDO_CARPETA\_*")); Start-Sleep 1
+    Get-ChildItem "$sitio\fondos" -Filter 'foto*' | Remove-Item; $env:FONDO_CARPETA = "$copia"; $null = Foto $w 'panel_8copia'
   }
 }
 
 Remove-Item "$sitio\fondos\fx_*.crea", "$sitio\fondos\gen*.crea", "$sitio\fondos\guion_*.crea", "$sitio\fondos\3d_*.crea", "$sitio\fondos\idea[1-9]*.crea"
 
-# Las ventanas. Light Creator, con una idea ya abierta
-foreach ($v in @(@('--panel', 'LightWallpapersPanelPrueba', 'panel'), @(@('--creador', 'idea:6'), 'LightCreatorPrueba', 'creador'))) {
-  $p = Start-Process $app $v[0] -PassThru; $w = Ventana $v[1]; Comprobar "abrir $($v[2])" ($w -ne [IntPtr]::Zero)
-  if ($w -ne [IntPtr]::Zero) { Delante $w; Start-Sleep 5; Foto $w $v[2]; if ($v[2] -eq 'panel') { Recorrer $w } else { $n = 0; foreach ($q in @(@(640, 430), @(1505, 100), @(1400, 100), @(1295, 100), @(164, 100))) { $n++; Pulsar $w $q[0] $q[1]; Start-Sleep 2; Foto $w "creador_$n" } }; if ($p.HasExited) { Write-Host "salida: $($p.ExitCode)"; Explicar }; Comprobar "$($v[2]) sigue abierto" (!$p.HasExited); Comprobar "$($v[2]) se dibuja" (Variada "$salida\$($v[2]).png"); Comprobar "cerrar $($v[2])" (Cerrar $w $p) }
-  if (!$p.HasExited) { $p.Kill() }
+# Las ventanas. Light Creator, con una idea ya abierta (raton.ps1 lo recorre con el ratón)
+foreach ($q in @(@('panel', '--panel', $PANEL), @('creador', @('--creador', 'idea:6'), $CREADOR))) {
+  $v = Abrir $sitio $q[1] $q[2]; Comprobar "abrir $($q[0])" ($v.w -ne $NADA); if ($v.w -eq $NADA) { if (!$v.p.HasExited) { $v.p.Kill() }; continue }
+  Comprobar "$($q[0]) se dibuja" ((Foto $v.w $q[0] 1500) -ge 0); if ($q[0] -eq 'panel') { Recorrer $v }
+  if ($v.p.HasExited) { Write-Host "salida: $($v.p.ExitCode)"; Explicar }; Comprobar "$($q[0]) sigue abierto y se cierra" (Cerrar $v)
 }
-# Con la carpeta apuntando a la copia, recuperarla en el sitio de siempre
-$p = Start-Process $app '--panel' -PassThru; $w = Ventana 'LightWallpapersPanelPrueba'
-if ($w -ne [IntPtr]::Zero) {
-  Delante $w; Start-Sleep 3; Pulsar $w 615 32; Start-Sleep 2; Pulsar $w 429 623; for ($i = 0; $i -lt 40; $i++) { $d = [Win]::FindWindowW('#32770', 'Recuperar una copia'); if ($d -ne [IntPtr]::Zero) { $visto = $true; [void][Win]::PostMessageW($d, 0x111, [IntPtr]6, 0) } elseif ($visto) { break }; Start-Sleep -Milliseconds 300 }; Start-Sleep 5; Foto $w 'panel_9recuperada'
-  Comprobar 'recuperar la copia' ([bool](Get-ChildItem "$sitio\fondos" -Filter 'foto*')); [void](Cerrar $w $p)
-}
-if (!$p.HasExited) { $p.Kill() }
+# Con la carpeta apuntando a la copia, recuperarla en el sitio de siempre. El programa pregunta si traer también los ajustes: se contesta que sí
+$v = Abrir $sitio '--panel'; $ok = (Pulsar $v.w 'Acerca de') -and (Pulsar $v.w 'Recuperar una copia') -and (Pulsar $v.w 'Sí, todo' 12)
+Comprobar 'recuperar la copia' ($ok -and (Esperar { [bool](Get-ChildItem "$sitio\fondos" -Filter 'foto*') } 12)); $null = Foto $v.w 'panel_9recuperada'; $null = Cerrar $v
 # Los fondos propios de la galería (recursos\galeria), a la medida de su miniatura
 $van = Get-ChildItem recursos\galeria\*.txt | ForEach-Object { $n = "gal_$($_.BaseName)"; Creacion $n ((Get-Content $_ -Encoding utf8 | Select-Object -Skip 1) -join "`n"); $p = Start-Process $app @('--captura', "`"creado:$n`"", "`"$salida\$n.jpg`"", '24', '640', '360') -PassThru; $null = $p.Handle; @{ n = $n; p = $p } }
 $malas = @($van | Where-Object { !($_.p.WaitForExit(60000)) -or $_.p.ExitCode -ne 0 -or !(Variada "$salida\$($_.n).jpg") } | ForEach-Object { $_.n }); Comprobar "$($van.Count) fondos de la galería" (!$malas.Count) ($malas -join ', ')
@@ -188,14 +151,6 @@ for ($i = 0; $i -lt 96; $i += 6) {
 }
 Comprobar '104 creaciones dañadas' (!$malas.Count) ($malas -join ', '); Remove-Item "$sitio\fondos\rota*.crea"
 
-# El escritorio de verdad: el vigilante arranca, abre el reproductor y este enseña su primera imagen
-if (Get-Process explorer -ErrorAction Ignore) {
-  [void](Ejecutar @('--poner', 'creado:idea0')); $p = Start-Process $app '--silencio' -PassThru; $null = $p.Handle; $ya = $false
-  for ($i = 0; $i -lt 50 -and !$ya; $i++) { Start-Sleep -Milliseconds 500; $ya = [bool](Select-String -Path "$sitio\registro.txt" -Pattern 'primera imagen' -Encoding utf8 -Quiet) }
-  Start-Sleep 2; $b = [Windows.Forms.SystemInformation]::VirtualScreen; $f = [Drawing.Bitmap]::new($b.Width, $b.Height); $g = [Drawing.Graphics]::FromImage($f); $g.CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size); $g.Dispose(); $f.Save("$salida\escritorio.png"); $f.Dispose()
-  Comprobar 'el fondo se dibuja en el escritorio' ($ya -and !$p.HasExited); [void](Ejecutar @('--salir')); Comprobar 'el vigilante se cierra' ($p.WaitForExit(10000)); if (!$p.HasExited) { $p.Kill() }
-} else { Write-Host '::notice::Sin Explorador: el escritorio no se prueba.' }
-
 # Órdenes sueltas, las que usan los atajos y los programas de botones
 $c = Ejecutar @('--poner', 'escena:cosmos'); $d = Ejecutar @('--poner', 'escena:aurora'); $e = Ejecutar @('--anterior'); $ahora = (Select-String -Path "$sitio\config.ini" -Pattern '^actual=(.*)$' -Encoding unicode).Matches[0].Groups[1].Value
 Comprobar 'poner un fondo y volver al anterior' (($c -eq 0) -and ($d -eq 0) -and ($ahora -eq 'escena:cosmos')) "($c, $d, $e, $ahora)"
@@ -215,8 +170,7 @@ Hoja 'hoja_ideas' @($lista | Where-Object { $_ -like 'idea*' } | ForEach-Object 
 Hoja 'hoja_guiones' @($lista | Where-Object { $_ -like 'guion_*' -and $_ -notlike '*en' } | ForEach-Object { "$salida\$_.jpg" }) 7 240 135
 Hoja 'hoja_3d' @($lista | Where-Object { $_ -like '3d_*' } | ForEach-Object { "$salida\$_.jpg" }) 9 210 118
 Hoja 'hoja_galeria' @(Get-ChildItem "$salida\gal_*.jpg" | ForEach-Object FullName) 4 400 225
-Hoja 'hoja_ventanas' @("$salida\panel.png", "$salida\creador.png", "$salida\escritorio.png") 1 1000 640
-Hoja 'hoja_creador' @(1..5 | ForEach-Object { "$salida\creador_$_.png" }) 1 1280 720
+Hoja 'hoja_ventanas' @("$salida\panel.png", "$salida\creador.png") 1 1000 640
 $i = 0; Get-ChildItem recursos\galeria\*.txt | ForEach-Object { Volcar "mini_$i" "$salida\gal_$($_.BaseName).jpg"; $i++ }      # las miniaturas que van a la galería, en orden alfabético
 if ($fallos.Count -and (Test-Path "$salida\registro.txt")) { Write-Host ("::warning::registro: " + ((Get-Content "$salida\registro.txt" -Encoding utf8 | Select-Object -Last 25) -join "%0A")) }
-if ($fallos.Count) { Write-Host "`n$($fallos.Count) fallos:`n$($fallos -join "`n")"; exit 1 }; Write-Host "`nTodo bien."
+Remove-Item $sitio, (Join-Path $PSScriptRoot 'salida_copia') -Recurse -Force -ErrorAction Ignore; Terminar 'Todo bien.'

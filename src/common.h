@@ -13,7 +13,7 @@
 #endif
 
 #define APP_NAME     L"Light Wallpapers"
-#define APP_VERSION  L"7.2"
+#define APP_VERSION  L"7.3"
 bool Trial();                           // variable FONDO_PRUEBA: otra copia, para probar sin tocar la que está en uso
 #define HOST_CLASS   (Trial() ? L"LightWallpapersHostPrueba" : L"LightWallpapersHost")
 #define PLAYER_CLASS L"LightWallpapersPlayer"
@@ -99,6 +99,7 @@ std::vector<LibItem> Library();
 std::wstring TitleOf(const std::wstring& id);
 ULONGLONG Minutes();      // reloj en minutos
 HANDLE Launch(const std::wstring& args, DWORD flags = 0);          // otra copia de este programa
+bool PutProgram(const std::wstring& from, const std::wstring& to, const std::wstring& old);      // lo usan instalar y ponerse al día
 
 // Pantallas, de izquierda a derecha. FONDO_PANTALLAS="x,y,ancho,alto,hz;..." las simula para hacer pruebas.
 struct Monitor { std::wstring key, device; RECT rc, work; double hz; bool primary; };
@@ -148,7 +149,7 @@ void StageOpen(HWND tell); void StageWarm(); float StageWarmed(); Stage* StageNe
 void StageId(Stage* s, const std::wstring& id, std::shared_ptr<const Creation> touch); void StageDoc(Stage* s, std::shared_ptr<const Creation> c); void StageSize(Stage* s, UINT w, UINT h); void StageShow(Stage* s, bool on);
 void StageTime(Stage* s, double clock, bool play, double rate); void StageMouse(Stage* s, float x, float y, bool in); StageView StageSee(Stage* s); void StageLookNow(Stage* s); bool StageBox(Stage* s, int layer, LayerBox& b); float StageHeard(int k);
 void StageLend(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID2D1Multithread* lock); ID3D11Texture2D* StageTake(Stage* s); struct StageNote { int line = 0; std::wstring what; std::vector<std::string> said; }; StageNote StageSays(Stage* s, int layer, const std::string& code); std::wstring StageFault(const std::string& code);      // lo que dice un guion en marcha, o por qué se ha parado; y por qué la gráfica no admite un efecto propio
-    void StageListen(bool on); void StageTune(); void StageTidy(); void StageHeed(); void StageFit(Stage* s, int fit); void StagePlain(Stage* s, bool on);      // la ventana presta su gráfica; StageTake: la última imagen, para pintarla
+    void StageListen(bool on); void StageTune(); void StageTidy(); void StageHeed(); void StageFit(Stage* s, int fit); void StagePace(Stage* s, int fps); void StagePlain(Stage* s, bool on);      // la ventana presta su gráfica; StageTake: la última imagen, para pintarla
 bool Already(const wchar_t* cls, int kind, const std::wstring& arg); void Leaving(HWND w); HWND OpenWindow_(const wchar_t* cls);      // OpenWindow_: la que está abierta, sin contar una que ya se está cerrando
       // una sola ventana de cada: si ya existe, o está naciendo, pasa a ella con lo que se traiga
 int RunCreator(HINSTANCE, const std::wstring& what);      // Light Creator, en su propia ventana y su propio proceso
@@ -182,7 +183,8 @@ std::wstring Grab(const std::wstring& url, ProgressFn fn, void* ctx, HANDLE canc
 void DropTemp(const std::wstring& file);
 void SweepTemp();                           // restos de otra vez que se cerró a medias
 bool GetHelper(ProgressFn fn, void* ctx, HANDLE cancel);      // descarga el ayudante de vídeos de internet, con su huella comprobada
-struct Shared { std::wstring id, kind, title, author, tag, license, date; UINT w = 0, h = 0, seconds = 0; ULONGLONG bytes = 0, thumbBytes = 0; std::string sha, thumbSha; ULONGLONG soundBytes = 0; std::string soundSha; int used = -1; };      // used: veces que se ha descargado, si se sabe
+struct Shared { std::wstring id, kind, title, author, tag, license, date; UINT w = 0, h = 0, seconds = 0; ULONGLONG bytes = 0, thumbBytes = 0; std::string sha, thumbSha; ULONGLONG soundBytes = 0; std::string soundSha; int used = -1;      // used: veces que se ha descargado, si se sabe
+    bool net = false, house = false, voted = false; std::wstring user, photo, state, reason; int votes = 0, reviews = 0, myStars = 0; float stars = 0; std::wstring myText; };      // desde «net», lo que solo sabe el servidor de cuentas: net, el archivo está en él; house, es de la casa y está en GitHub; state y reason, solo en lo propio y en lo que espera revisión
 struct Upload { std::wstring id, title, author, tag, license; bool sound; };
 bool GetUpdate(const std::wstring& version, ProgressFn fn, void* ctx, HANDLE cancel);      // baja la versión nueva, la comprueba y la deja puesta en el sitio de esta; falta abrirla
 bool Newer(const std::wstring& a, const wchar_t* b = APP_VERSION); bool NewsDue(); int LookNew(bool tell);      // mirar si hay versión nueva: queda en «nueva»; con tell, el vigilante avisa una sola vez. Devuelve 0 si se pudo mirar
@@ -193,14 +195,12 @@ bool Installed(); bool CanInstall(); std::wstring InstallDir(); bool Install(boo
 int RunInstalled(const std::wstring& flags); int RunUninstall(bool quiet); std::wstring ContextExe();
 void DropOld_();      // el programa anterior, apartado al actualizar
 bool GalleryIndex(std::vector<Shared>& out, std::wstring& newer);      // newer: versión publicada más reciente
-std::wstring GalleryPack(const Upload& u, ProgressFn fn, void* ctx, HANDLE cancel, std::wstring& error); std::wstring GalleryAsk(const Upload& u);      // para proponer uno sin ser el dueño: copia limpia en un .zip y página con los datos ya escritos
 void GalleryCounts(std::vector<Shared>& all);                          // apunta cuántas veces se ha descargado cada uno
 std::wstring GalleryThumb(const Shared& s);                            // descarga la miniatura si falta; devuelve su ruta
 std::wstring GalleryGet(const Shared& s, ProgressFn fn, void* ctx, HANDLE cancel, std::wstring& error);
-bool GalleryOwner();                                                   // este usuario puede publicar en la galería
-bool GalleryPut(const Upload& u, ProgressFn fn, void* ctx, HANDLE cancel, std::wstring& error);
+bool GalleryOwner();                                                   // este usuario puede retirar los fondos de la casa
 bool GalleryDrop(const std::wstring& id, std::wstring& error);
-std::wstring GalleryPage(const wchar_t* tail);
+std::wstring RulesPage();      // qué se guarda de una cuenta y las normas de la galería, en la web
 
 // Importador. Devuelve el identificador creado, o vacío con el motivo en error.
 void MendVideo(const std::wstring& file);      // arregla en el sitio un vídeo o sonido troceado recién descargado
@@ -225,5 +225,5 @@ bool DarkMode();               void SetDarkMode(bool on);
 bool Transparency();           void SetTransparency(bool on);
 bool AutoAccent();             void SetAutoAccent(bool on);
 bool WindowAnimations();       void SetWindowAnimations(bool on);
-bool Autostart();              void SetAutostart(bool on);     bool StaleAutostart(); int RunFix(); void FixPaths();
+bool Autostart();              void SetAutostart(bool on);     bool StaleAutostart(); bool StartsHere(); int RunFix(); void FixPaths();
 bool Saver();                  void SetSaver(bool on);

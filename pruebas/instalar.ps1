@@ -26,11 +26,19 @@ $null = Correr $puesto @('--poner', '"mi foto"'); $vigila = Start-Process $puest
 $c = Correr "$caja\nuevo\LightWallpapers.exe" '--instalar'; $igual = (Get-FileHash $puesto).Hash -eq (Get-FileHash $Exe).Hash; Comprobar 'actualizar encima' (($c -eq 0) -and $igual -and ((Version) -eq $nueva)) "($c, de $antes a $(Version))"
 Comprobar 'la anterior se ha cerrado' ($vigila.WaitForExit(10000)); if (!$vigila.HasExited) { $vigila.Kill() }
 $ini = Get-Content "$datos\config.ini" -Encoding unicode -ErrorAction Ignore; Comprobar 'conserva el fondo y los ajustes' ((Test-Path $mio.FullName) -and ($ini -match '^actual=imagen:mi foto')); Comprobar 'no deja la versión apartada' (!(Test-Path "$dir\LightWallpapers.anterior.exe"))
-$p = Start-Process $puesto '--silencio' -PassThru; $null = $p.Handle; Start-Sleep 4; Comprobar 'la nueva arranca' (!$p.HasExited)
+# El fondo estaba en marcha: la nueva tiene que seguir sola, sin que nadie la abra
+$p = $null; for ($i = 0; $i -lt 50 -and !$p; $i++) { $n = Get-CimInstance Win32_Process -Filter "Name='LightWallpapers.exe'" | Where-Object { $_.ExecutablePath -eq $puesto -and $_.CommandLine -like '*--silencio*' -and $_.ProcessId -ne $vigila.Id } | Select-Object -First 1; if ($n) { $p = Get-Process -Id $n.ProcessId -ErrorAction Ignore } else { Start-Sleep -Milliseconds 200 } }
+if ($p) { $null = $p.Handle; Start-Sleep 4 }; Comprobar 'la nueva arranca sola y sigue en marcha' ($p -and !$p.HasExited)
 
 # 4. Fuera, sin dejar rastro del programa; los fondos del usuario se quedan
-$c = Correr $puesto @('--desinstalar', 'callado'); Comprobar 'desinstalar' (($c -eq 0) -and !(Test-Path $puesto) -and !(Test-Path $ficha)) "($c)"; Comprobar 'cierra lo que estaba en marcha' ($p.WaitForExit(10000)); if (!$p.HasExited) { $p.Kill() }
+$c = Correr $puesto @('--desinstalar', 'callado'); Comprobar 'desinstalar' (($c -eq 0) -and !(Test-Path $puesto) -and !(Test-Path $ficha)) "($c)"; Comprobar 'cierra lo que estaba en marcha' ($p -and $p.WaitForExit(10000)); if ($p -and !$p.HasExited) { $p.Kill() }
 Comprobar 'quita accesos, clic derecho y arranque' (!(Test-Path $menu) -and !(Test-Path $mesa) -and !(Test-Path $clic) -and !(& $tarea) -and !(& $lista)); Comprobar 'quita su carpeta' (!(Test-Path $dir)); Comprobar 'los fondos del usuario siguen' (Test-Path $mio.FullName)
+# 5. Otra vez, y ahora contestando que sí a borrar también los fondos
+Add-Type 'using System; using System.Runtime.InteropServices; public static class Aviso { [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t); [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr w, uint m, IntPtr a, IntPtr b); }'
+$c = Correr $Exe '--instalar'; Comprobar 'instalar otra vez, con los fondos de antes' (($c -eq 0) -and (Test-Path $puesto) -and (Test-Path $mio.FullName)) "($c)"
+$p = Start-Process $puesto '--desinstalar' -PassThru; $null = $p.Handle; $antes = [IntPtr]::Zero; $vistos = 0
+foreach ($boton in 1, 6) { for ($i = 0; $i -lt 100 -and !$p.HasExited; $i++) { $q = [Aviso]::FindWindowW('#32770', 'Light Wallpapers Prueba'); if ($q -ne [IntPtr]::Zero -and $q -ne $antes) { Start-Sleep -Milliseconds 300; $null = [Aviso]::PostMessageW($q, 0x111, [IntPtr]$boton, [IntPtr]::Zero); $antes = $q; $vistos++; break }; Start-Sleep -Milliseconds 100 } }      # Aceptar y Sí
+$fin = $p.WaitForExit(60000); if (!$fin) { $p.Kill() }; Comprobar 'desinstalar borrando los fondos' ($fin -and $vistos -eq 2 -and !(Test-Path $puesto) -and !(Test-Path "$datos\fondos") -and !(Test-Path "$datos\config.ini")) "(preguntas: $vistos)"
 if (Test-Path "$datos\registro.txt") { Write-Host '--- registro'; Get-Content "$datos\registro.txt" -Encoding utf8 | Select-Object -Last 25 }
 Remove-Item $caja, $datos -Recurse -Force -ErrorAction Ignore
 if ($fallos.Count) { Write-Host "`n$($fallos.Count) fallos:`n$($fallos -join "`n")"; exit 1 }; Write-Host "`nInstalar, actualizar y desinstalar: todo bien."

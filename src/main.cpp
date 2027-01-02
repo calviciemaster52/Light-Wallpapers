@@ -21,7 +21,10 @@ int APIENTRY wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
     LocalFree(a);
 
     if (m == L"--reproductor") return RunPlayer(hi, (HWND)(ULONG_PTR)_wcstoui64(p1.c_str(), nullptr, 10));
-    if (m == L"--instalar")    return Install(true, true, true) ? 0 : 1;      // sin preguntar nada: para quien instala desde la consola
+    if (m == L"--instalar") {      // sin preguntar nada: para quien instala desde la consola
+        bool on = FindWindowW(HOST_CLASS, nullptr) != nullptr; if (!Install(true, true, true)) return 1; if (!on) return 0;
+        auto exe = InstallDir() + L"LightWallpapers.exe", cmd = L"\"" + exe + L"\" --silencio"; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, InstallDir().c_str(), &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); } return 0;      // se ha cerrado para relevarlo: sin esto el fondo se quedaría parado hasta reiniciar
+    }
     if (m == L"--instalado")   return RunInstalled(p1);
     if (m == L"--clic-derecho") { SetContextMenu(p1 != L"no"); return 0; }
     if (m == L"--desinstalar") return RunUninstall(p1 == L"callado");
@@ -54,10 +57,13 @@ int APIENTRY wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
         for (int k = 0; k < 150; k++) { HWND w = OpenWindow_(PANEL_CLASS); if (!w) break; if (!(k % 50)) PostMessageW(w, WM_CLOSE, 0, 0); Sleep(20); }      // y a su ventana, que si no se quedaría ella
         if (CfgGet(L"actual", L"").empty()) RememberOriginal(); NoteVersion(); if (HANDLE h = Launch(L"--silencio")) { WaitForInputIdle(h, 3000); CloseHandle(h); } return RunPanel(hi, L"");
     }
-    if (m == L"--silencio") return host ? 0 : RunHost(hi);
+    // El Explorador arranca el programa en la carpeta del archivo: quedarse en ella impediría borrarla, o expulsar el USB, hasta apagar el PC.
+    auto leave = [] { wchar_t d[MAX_PATH]; if (GetSystemDirectoryW(d, MAX_PATH)) SetCurrentDirectoryW(d); };
+    if (m == L"--silencio") { leave(); return host ? 0 : RunHost(hi); }
     // La ventana la abre este mismo proceso, sin pasar por el vigilante: es lo más rápido. Puede traer un archivo desde el menú del
     // Explorador, o soltado encima del programa. Si ya está abierta, RunPanel se la enseña y termina.
     auto file = m == L"--anadir" ? p1 : m; if (file.empty() || file.rfind(L"--", 0) == 0 || !(Exists(file) || IsLink(file))) file.clear();
+    if (!file.empty() && !IsLink(file)) { std::wstring whole(32768, 0); DWORD k = GetFullPathNameW(file.c_str(), 32768, whole.data(), nullptr); if (k && k < 32768) { whole.resize(k); file = whole; } } leave();      // la ruta puede venir a medias, y quizá la abra otro proceso
     if (file.empty() && CanInstall() && !CfgInt(L"sin_instalar", 0)) { if (HWND w = FindWindowW(PANEL_CLASS, nullptr)) { PostMessageW(w, WM_CLOSE, 0, 0); for (int k = 0; k < 40 && IsWindow(w); k++) Sleep(50); } return RunPanel(hi, L"", true); }      // recién descargado: lo primero es ofrecer instalarlo
     if (!host) { if (CfgGet(L"actual", L"").empty()) RememberOriginal(); if (HANDLE h = Launch(L"--silencio")) CloseHandle(h); }      // el primer día, antes de tocar nada
     return RunPanel(hi, file);

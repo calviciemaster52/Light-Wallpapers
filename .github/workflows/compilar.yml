@@ -1,9 +1,11 @@
-# Compila y prueba en Windows cada cambio. En main, si hay notas nuevas en «novedades», publica la versión.
+# Compila y prueba en Windows. El archivo es el mismo en el taller (privado, donde cada minuto se paga) y en el repositorio público (gratis, y el único que publica).
+# Cuándo corre: al llegar a main, en los cambios de otras personas, a mano, y en una rama solo si el mensaje del cambio lleva «[probar]».
 name: Compilar
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
+    paths-ignore: ['README.md', 'DESARROLLO.md', 'LICENSE', 'PRIVACIDAD.md', 'servidor/**', 'docs/**', '.github/ISSUE_TEMPLATE/**']
   pull_request:
   workflow_dispatch:
 
@@ -17,24 +19,46 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # En el taller, si este mismo contenido ya pasó las pruebas en su rama, no se repiten al unirlo a main.
+  mira:
+    if: >-
+      github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[probar]')))
+      || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      hecho: ${{ steps.mira.outputs.hecho }}
+    steps:
+      - id: mira
+        if: github.event.repository.private && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARBOL: ${{ github.event.head_commit.tree_id }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/actions/workflows/compilar.yml/runs?status=success&per_page=50" --jq '.workflow_runs[].head_commit.tree_id' | grep -qx "$ARBOL"; then
+            echo "Este contenido ya pasó las pruebas: no se repiten."; echo "hecho=1" >> "$GITHUB_OUTPUT"
+          fi
+
   # El lenguaje de guiones no depende de Windows: se prueba aparte, con el compilador vigilando cada acceso a memoria.
   lenguaje:
+    needs: mira
+    if: needs.mira.outputs.hecho != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803      # v6
         with: { persist-credentials: false }
       - name: Probar el lenguaje, los comportamientos, las recetas, los modelos 3D y el buscador
-        run: |
-          set -e; for t in prueba comportamientos recetas; do g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc pruebas/guion/$t.cpp src/guion*.cpp -o /tmp/$t & done; g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc pruebas/malla/prueba.cpp src/malla.cpp -o /tmp/malla & wait
-          g++ -std=c++20 -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc pruebas/entender/prueba.cpp -o /tmp/entender; /tmp/entender
-          /tmp/malla; /tmp/prueba; /tmp/comportamientos; /tmp/recetas escribir pruebas/guion/muestras.txt
-          git diff --exit-code pruebas/guion/muestras.txt || { echo '::error::Las muestras no están al día: ejecuta pruebas/guion/recetas.cpp con «escribir»'; exit 1; }
+        run: bash pruebas/lenguaje.sh
 
+  # Todo en una sola máquina: arrancar nueve costaba más que las propias pruebas.
   windows:
-    # Los cambios de este mismo repositorio ya se compilan al subirlos; aquí entran los de otras personas.
+    needs: mira
+    if: needs.mira.outputs.hecho != '1'
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -68,38 +92,33 @@ jobs:
           exit $c
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f      # v6
+        id: programa
         with:
           name: Light-Wallpapers
           path: dist/
           if-no-files-found: error
 
-  # Cada prueba, en su propia máquina y todas a la vez. Comparten nombres de ventana y ajustes de Windows: en la misma se estorbarían.
-  pruebas:
-    needs: windows
-    runs-on: windows-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false      # aunque falle una, las demás terminan: así se ven todos los fallos de una vez
-      matrix:
-        prueba: [probar, raton, buscador, selector, ajustes, convertir, instalar, firma, actualizar]
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803      # v6
-        with: { persist-credentials: false }
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131      # v7
-        with:
-          name: Light-Wallpapers
-          path: dist
-
-      - name: ${{ matrix.prueba }}
+      - name: Pruebas en un escritorio aparte
         shell: pwsh
-        run: ./pruebas/${{ matrix.prueba }}.ps1 ${{ matrix.prueba == 'ajustes' && '-Estricto' || '' }}
+        run: ./pruebas/aparte.ps1
+
+      # Estas dos sí necesitan el escritorio de verdad. Se hacen aunque falle lo de antes: así se ven todos los fallos de una vez.
+      - name: Instalar, actualizar y desinstalar
+        if: "!cancelled() && steps.programa.outcome == 'success'"
+        shell: pwsh
+        run: ./pruebas/instalar.ps1
+
+      - name: El escritorio de verdad
+        if: "!cancelled() && steps.programa.outcome == 'success'"
+        shell: pwsh
+        run: ./pruebas/escritorio.ps1
 
       # Con «[capturas]» en el mensaje del cambio, las fotos van también al registro, para quien no pueda bajar el artefacto.
       - name: Capturas en el registro
         if: always() && contains(github.event.head_commit.message, '[capturas]')
         shell: pwsh
         run: |
-          if (!(Test-Path pruebas/salida)) { 'Esta prueba no hace fotos.'; exit 0 }
+          if (!(Test-Path pruebas/salida)) { 'No hay fotos.'; exit 0 }
           Add-Type -AssemblyName System.Drawing
           $jpg = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | ? MimeType -eq 'image/jpeg'; $q = [Drawing.Imaging.EncoderParameters]::new(1); $q.Param[0] = [Drawing.Imaging.EncoderParameter]::new([Drawing.Imaging.Encoder]::Quality, [long]80)
           Get-ChildItem pruebas/salida/*.png | % { $b = [Drawing.Bitmap]::new($_.FullName); $m = [IO.MemoryStream]::new(); $b.Save($m, $jpg, $q); $b.Dispose(); $t = [Convert]::ToBase64String($m.ToArray()); Write-Host "@@ $($_.BaseName) $($t.Length)"; for ($i = 0; $i -lt $t.Length; $i += 4000) { Write-Host ('@= ' + $t.Substring($i, [Math]::Min(4000, $t.Length - $i))) } }
@@ -107,14 +126,15 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f      # v6
         if: always()
         with:
-          name: prueba-${{ matrix.prueba }}
+          name: fotos
           path: pruebas/salida/
           if-no-files-found: ignore
+          retention-days: 7
 
-  # Publicar es deliberado: solo en main, si existe novedades/v<versión>.md y esa versión no está publicada ya.
+  # Publicar es deliberado: solo en el repositorio público, en main, si existe novedades/v<versión>.md y esa versión no está publicada ya.
   toca:
-    needs: [windows, pruebas, lenguaje]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [windows, lenguaje]
+    if: github.repository == 'calviciemaster52/Light-Wallpapers' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     outputs:
       si: ${{ steps.mira.outputs.si }}

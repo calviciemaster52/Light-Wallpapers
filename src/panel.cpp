@@ -1,5 +1,6 @@
 // Panel: elegir fondo y ajustar el escritorio. Es un proceso aparte: al cerrarlo no queda nada en memoria.
 #include "common.h"
+#include "comunidad.h"
 #include <thread>
 #include <windowsx.h>
 #include <d3d11.h>
@@ -28,7 +29,7 @@
 #include <utility>
 
 struct Item { std::wstring id, title; Com<ID2D1Bitmap> thumb; bool tried = false, fav = false, big = false; };      // big: se enseña en grande y su miniatura lleva el doble de detalle
-struct Hit { D2D1_RECT_F r; std::function<void()> act, alt; bool scrolls; std::function<void(float)> drag; float at = 0; std::function<void(int, float, float)> pad; const wchar_t* tip = nullptr; };      // pad: arrastrar en dos direcciones; 0 al pulsar, 1 al mover y 2 al soltar
+struct Hit { D2D1_RECT_F r; std::function<void()> act, alt; bool scrolls; std::function<void(float)> drag; float at = 0; std::function<void(int, float, float)> pad; const wchar_t* tip = nullptr; std::wstring write, id; float inset = 0; };      // write: es un cuadro de texto y cuál; id: es la tarjeta de ese fondo; pad: arrastrar en dos direcciones; 0 al pulsar, 1 al mover y 2 al soltar
 struct Spoken { D2D1_RECT_F r; std::wstring name; int hit; };      // para el lector de pantalla; hit: -1, un texto suelto
 struct MenuItem { const wchar_t* icon; std::wstring label; std::function<void()> act; };
 enum { PAGE_HOME, PAGE_CREATE, PAGE_GALLERY, PAGE_EFFECTS, PAGE_SCREENS, PAGE_SETTINGS, PAGE_ABOUT, PAGE_STUDIO, PAGE_BRING, PAGE_SETUP };      // la última es el taller de Light Creator, que va en su propia ventana
@@ -46,7 +47,7 @@ static struct {
     struct Task* busy = nullptr; std::vector<struct Task*> queue; std::atomic<int> working = 0;
     std::vector<Monitor> mons; std::vector<std::wstring> on; int target = 0; std::vector<std::wstring> names; bool later = false, under = false;      // pantallas, qué fondo tiene cada una y cuál se está eligiendo
     std::vector<MenuItem> menu; D2D1_POINT_2F menuAt{}, mouse{}, at{}, down{}; std::wstring last; D2D1_RECT_F menuIn{}; std::function<void(int, float, float)> pad;      // menuIn: zona donde tiene que caber el menú
-    std::wstring edit, text, reveal; size_t caret = 0; bool all = false, inBox = false;          // cambio de nombre
+    std::wstring edit, text, reveal; size_t caret = 0, mark = size_t(-1); bool all = false, inBox = false, writing = false; int turn = 0, slid = -1; float slide = 0, inkAt = 0, barX = 0;      // lo que se está escribiendo (escribir.h): mark, dónde empezó la selección; turn, cuenta los cuadros abiertos
     std::wstring tuning; int tuned = -1; std::vector<Spoken> told; std::vector<std::wstring> chosen, listed; std::wstring pivot;      // chosen: los elegidos para hacer algo con todos a la vez; listed: los que se ven, en orden; pivot: el último que se marcó
     std::map<std::wstring, std::wstring> field; int show = 0; std::function<void(float)> drag; D2D1_RECT_F dragBox{};      // cuadros de texto, filtro de la biblioteca y deslizador en marcha
     // Galería
@@ -58,12 +59,14 @@ static const float kNav = 0, kSide = 330, kTop = 70, kBar = 46, kPad = 40;      
 #include "temas.h"
 static void SaveField(); static void Edited(); static void Thumbs(const Shared& s);
 static bool Aside() { return Trial() && !GetEnvironmentVariableW(L"FONDO_VISIBLE", nullptr, 0); }      // las pruebas van fuera de la pantalla para no molestar
+static bool Elsewhere() { static bool on = Trial() && GetEnvironmentVariableW(L"FONDO_APARTE", nullptr, 0) > 0; return on; }      // en un escritorio aparte (pruebas\aparte.ps1) Windows las da por tapadas
 static HWND Host() { return FindWindowW(HOST_CLASS, nullptr); }
 static void Repaint() { if (P.wnd) InvalidateRect(P.wnd, nullptr, FALSE); }
-static void Announce(const std::wstring& s);
+static void Announce(const std::wstring& s); static void Stir(); static int Prompt(const std::wstring& title, const std::wstring& text, const std::vector<std::wstring>& buttons);
 static void Say(const std::wstring& s) { Announce(s); P.message = s; P.messageAt = GetTickCount64(); Repaint(); }
 
-static void Go(const std::wstring& what) { if (Trial()) Log(L"abriría %s", what.c_str()); else if (what[0] == L'/') ShellExecuteW(P.wnd, nullptr, L"explorer.exe", what.c_str(), nullptr, SW_SHOW); else ShellExecuteW(P.wnd, L"open", what.c_str(), nullptr, nullptr, SW_SHOW); }      // una página, o «/select,» para señalar un archivo en su carpeta
+static void Explorer(const std::wstring& args) { wchar_t d[MAX_PATH]; if (GetWindowsDirectoryW(d, MAX_PATH)) ShellExecuteW(P.wnd, nullptr, (std::wstring(d) + L"\\explorer.exe").c_str(), args.c_str(), nullptr, SW_SHOW); }      // el de Windows, con su ruta: nunca uno que haya en otra carpeta
+static void Go(const std::wstring& what) { if (Trial()) Log(L"abriría %s", what.c_str()); else if (what[0] == L'/') Explorer(what); else ShellExecuteW(P.wnd, L"open", what.c_str(), nullptr, nullptr, SW_SHOW); }      // una página, o «/select,» para señalar un archivo en su carpeta
 
 static bool Many() { return P.mons.size() > 1; }
 static bool Each() { return Many() && Layout() == LAY_EACH; }
@@ -121,7 +124,7 @@ static void Forgotten(const std::wstring& id);      // sus retoques tampoco qued
 static void Remove(std::vector<std::wstring> ids) {
     ids.erase(std::remove_if(ids.begin(), ids.end(), [](auto& id) { return id.rfind(L"video:", 0) && !IsCreation(id) && !IsPicture(id); }), ids.end()); if (ids.empty()) { Say(Tr(L"Las escenas que trae el programa no se borran.", L"The scenes that come with the app can't be deleted.")); return; }
     auto what = ids.size() == 1 ? Tr(L"«", L"\"") + TitleOf(ids[0]) + Tr(L"»", L"\"") : std::to_wstring(ids.size()) + Tr(L" fondos", L" wallpapers");
-    if (MessageBoxW(P.wnd, (Tr(L"¿Enviar ", L"Send ") + what + Tr(L" a la papelera?\nTus archivos originales no se tocan.", L" to the recycle bin?\nYour original files are not touched.")).c_str(), Tr(L"Quitar fondos", L"Remove wallpapers"), MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+    if (Prompt(ids.size() == 1 ? Tr(L"Quitar este fondo", L"Remove this wallpaper") : Tr(L"Quitar fondos", L"Remove wallpapers"), Tr(L"¿Enviar ", L"Send ") + what + Tr(L" a la papelera?\nTus archivos originales no se tocan.", L" to the recycle bin?\nYour original files are not touched."), {Tr(L"Enviar a la papelera", L"Send to recycle bin"), Tr(L"Cancelar", L"Cancel")})) return;
     auto bare = [](const std::wstring& id) { return id.substr(id.find(L':') + 1); }; auto gone = [&](const std::wstring& id) { return std::find(ids.begin(), ids.end(), id) != ids.end(); }; bool used = false; for (auto& id : ids) { CfgPut(L"pendiente", bare(id), nullptr); DropFitted(bare(id)); }
     for (auto& k : CfgKeys(L"fondo")) { if ((k == L"actual" || k.rfind(L"pantalla_", 0) == 0) && gone(CfgGet(k.c_str(), L""))) { CfgSet(k.c_str(), L"escena:ondas"); used = true; } if ((k == L"fondo_dia" || k == L"fondo_noche") && gone(CfgGet(k.c_str(), L""))) CfgPut(L"fondo", k, nullptr); }
     if (used) { Sync(); if (HANDLE h = Switch()) { WaitForSingleObject(h, 8000); CloseHandle(h); } for (auto& id : ids) if (id[0] == L'v') for (int i = 0; i < 40; i++) { HANDLE f = CreateFileW(VideoPath(bare(id)).c_str(), DELETE, 0, nullptr, OPEN_EXISTING, 0, nullptr); if (f != INVALID_HANDLE_VALUE) { CloseHandle(f); break; } if (GetLastError() != ERROR_SHARING_VIOLATION) break; Sleep(100); } }     // hay que soltarlo antes de borrarlo
@@ -171,7 +174,10 @@ static void Shift(int by) {
     auto o = OptionsOf(P.mons[P.target]); if (Synced()) { CfgSet(L"sincro", L"0"); for (auto& m : P.mons) CfgPut(L"fondo", L"desfase_" + m.key, nullptr); o.delay = 0; }
     SetOpt(L"desfase_", std::clamp(int(o.delay * 10 + .5) + by, 0, 300));
 }
-static void Detect() { P.mons = Monitors(); P.names.clear(); for (auto& m : P.mons) P.names.push_back(ScreenName(m)); }
+static void Detect() {      // con las pantallas apagadas o el escritorio bloqueado, Windows puede decir que no hay ninguna: vale lo último que se supo
+    auto now = Monitors(); if (!now.empty()) P.mons = std::move(now); else if (P.mons.empty()) P.mons.push_back({L"", L"", {0, 0, 1920, 1080}, {0, 0, 1920, 1080}, 60., true});
+    P.names.clear(); for (auto& m : P.mons) P.names.push_back(ScreenName(m));
+}
 // Un número grande en cada pantalla durante un momento, para saber cuál es cuál.
 static LRESULT CALLBACK NumberProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_TIMER) { DestroyWindow(w); return 0; }
@@ -188,36 +194,19 @@ static void Identify() {
 }
 
 // ---------- Cambio de nombre ----------
-static void EndEdit(bool keep); static bool TypedNumber(const std::wstring& key, std::wstring t);
-static void StartEdit(const std::wstring& id) { EndEdit(true); P.edit = id; P.text = TitleOf(id); P.caret = P.text.size(); P.all = true; Repaint(); }
-static void StartField(const std::wstring& key) { if (P.edit == key) return; EndEdit(true); P.edit = key; P.text = P.field[key]; P.caret = P.text.size(); P.all = !P.text.empty(); Repaint(); }
+static void EndEdit(bool keep); static bool Secret(const std::wstring& key); static bool TypedNumber(const std::wstring& key, std::wstring t);
+static void StartEdit(const std::wstring& id) { EndEdit(true); P.edit = id; P.text = TitleOf(id); P.caret = P.text.size(); P.all = true; P.mark = size_t(-1); P.turn++; Repaint(); }
+static void StartField(const std::wstring& key) { if (P.edit == key) return; EndEdit(true); P.edit = key; P.text = P.field[key]; P.caret = P.text.size(); P.all = !P.text.empty(); P.mark = size_t(-1); P.turn++; Repaint(); }
 static void SaveField() { if (!P.edit.empty() && P.edit[0] == L'#') { P.field[P.edit] = P.text; Edited(); } }      // se busca mientras se escribe
 static void EndEdit(bool keep) {
     if (P.edit.empty()) return;
-    if (P.edit[0] == L'#') { auto k = P.edit, t = P.text; bool find = k == L"#buscar" || k == L"#galeria" || k == L"#fx" || k == L"#anade" || k == L"#orden"; if (k == L"#lista" && !keep) P.naming.clear(); if (keep) SaveField(); else if (find) P.field[k].clear(); P.edit.clear(); if (keep) TypedNumber(k, t); Repaint(); return; }
+    if (P.edit[0] == L'#') { auto k = P.edit, t = P.text; bool find = k == L"#buscar" || k == L"#galeria" || k == L"#fx" || k == L"#anade" || k == L"#orden"; if (k == L"#lista" && !keep) P.naming.clear(); if (keep) SaveField(); else if (find) P.field[k].clear(); P.edit.clear(); if (Secret(k)) for (auto s : {&t, &P.text}) { if (!s->empty()) SecureZeroMemory(s->data(), s->size() * 2); s->clear(); } else if (keep) TypedNumber(k, t); Repaint(); return; }
     P.messageAt = 0;      // el aviso «escribe un nombre» ya no hace falta
     auto id = P.edit, t = P.text; P.edit.clear(); while (!t.empty() && t.back() == L' ') t.pop_back(); t.erase(0, t.find_first_not_of(L' ') == t.npos ? 0 : t.find_first_not_of(L' '));
     if (keep && t != TitleOf(id)) CfgPut(L"nombres", id, t.empty() ? nullptr : t.c_str());     // en blanco vuelve al nombre de siempre
     Refresh(); Repaint();
 }
-static void Insert(const std::wstring& s) {
-    if (P.all) { P.text.clear(); P.caret = 0; P.all = false; }
-    for (auto c : s) if (c >= 32 && c != 127 && P.text.size() < (P.edit == L"#texto" || P.edit == L"#encima" ? 300u : P.edit == L"#formula" ? 200u : 60u)) P.text.insert(P.caret++, 1, c);
-    if (P.caret && IS_HIGH_SURROGATE(P.text[P.caret - 1]) && s.size() > 1) P.text.erase(--P.caret, 1);      // no cabía el emoji entero
-    SaveField(); Repaint();
-}
 static bool ToClip(const std::wstring& s);
-static bool EditKey(WPARAM k) {
-    bool ctrl = GetKeyState(VK_CONTROL) < 0; auto& t = P.text; auto back = [&] { return P.caret > 1 && IS_LOW_SURROGATE(t[P.caret - 1]) && IS_HIGH_SURROGATE(t[P.caret - 2]) ? 2u : P.caret ? 1u : 0u; }; auto ahead = [&] { return P.caret + 1 < t.size() && IS_HIGH_SURROGATE(t[P.caret]) && IS_LOW_SURROGATE(t[P.caret + 1]) ? 2u : P.caret < t.size() ? 1u : 0u; };      // un emoji son dos letras que van juntas
-    if (k == VK_RETURN || k == VK_TAB) EndEdit(true); else if (k == VK_ESCAPE) EndEdit(false);
-    else if (k == VK_BACK || k == VK_DELETE) { if (P.all) { t.clear(); P.caret = 0; } else if (k == VK_BACK) { auto n = back(); P.caret -= n; t.erase(P.caret, n); } else t.erase(P.caret, ahead()); P.all = false; }
-    else if (k == VK_HOME || k == VK_END || k == VK_LEFT || k == VK_RIGHT) { P.caret = k == VK_HOME || (P.all && k == VK_LEFT) ? 0 : k == VK_END || P.all ? t.size() : k == VK_LEFT ? P.caret - back() : P.caret + ahead(); P.all = false; }
-    else if (ctrl && k == 'A') P.all = true;
-    else if (ctrl && (k == 'C' || k == 'X')) { if (ToClip(t) && k == 'X') { t.clear(); P.caret = 0; P.all = false; } }
-    else if (ctrl && k == 'V') { if (OpenClipboard(P.wnd)) { if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) if (auto s = (const wchar_t*)GlobalLock(h)) { Insert(s); GlobalUnlock(h); } CloseClipboard(); } }
-    else return false;
-    SaveField(); Repaint(); return true;
-}
 
 // ---------- Trabajos largos ----------
 // De uno en uno; los demás esperan en cola. Cada uno lleva su propia señal de parada: al pulsar «Parar» el panel queda libre en
@@ -261,16 +250,16 @@ static void ImportWork(Job* j, Task* t) {
 static void Fresh(const std::wstring& id);
 static void Customise(const std::wstring& id);
 static void Imported(const std::shared_ptr<Job>& j) {
-    auto ask = [](const wchar_t* title, const wchar_t* text) { return MessageBoxW(P.wnd, text, title, MB_YESNO | MB_ICONQUESTION) == IDYES; };
+    auto ask = [](const wchar_t* title, const wchar_t* text, const wchar_t* yes) { return Prompt(title, text, {yes, Tr(L"Ahora no", L"Not now")}) == 0; };
     bool bulk = !j->key.empty(); if (j->error == L"FFMPEG" && !j->install && std::exchange(P.askedFf, true)) j->error = bulk ? L"?" : Tr(L"Ese formato necesita el conversor FFmpeg, que no está instalado.", L"That format needs the FFmpeg converter, which is not installed."); if (P.queue.empty()) P.askedFf = false;      // añadiendo muchos, se pregunta una sola vez
     if (j->error == L"FFMPEG") {
         if (!j->install && ask(Tr(L"Falta un conversor", L"Converter needed"), Tr(L"Windows no sabe leer este formato por sí solo.\n\n¿Instalar FFmpeg, el conversor universal gratuito? Se descarga con el instalador de Windows (winget), aceptando sus condiciones; son unos 250 MB y puede tardar unos minutos. Solo hace falta una vez y no se queda abierto.",
-                L"Windows can't read this format on its own.\n\nInstall FFmpeg, the free universal converter? It is downloaded with the Windows installer (winget), accepting its terms; about 250 MB, so it can take a few minutes. Needed only once, and it never stays running."))) { j->install = L"install --id Gyan.FFmpeg -e --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity"; Import(j, true); return; }
+                L"Windows can't read this format on its own.\n\nInstall FFmpeg, the free universal converter? It is downloaded with the Windows installer (winget), accepting its terms; about 250 MB, so it can take a few minutes. Needed only once, and it never stays running."), Tr(L"Instalar", L"Install"))) { j->install = L"install --id Gyan.FFmpeg -e --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity"; Import(j, true); return; }
         j->error = Tr(L"Ese formato necesita el conversor FFmpeg, que no está instalado.", L"That format needs the FFmpeg converter, which is not installed.");
     }
     if (j->error == L"YTDLP") {
         if (!j->helper && ask(Tr(L"Vídeos de internet", L"Videos from the internet"), Tr(L"Para traer vídeos de YouTube y otras páginas hace falta yt-dlp, un programa gratuito y de código abierto.\n\n¿Descargarlo de su página oficial? Son unos 25 MB (y 45 más si falta Deno, que YouTube necesita). Se guarda junto a tus fondos, no instala nada en Windows y no se queda abierto.\n\nÚsalo con vídeos tuyos o que tengas permiso para descargar.",
-                L"To bring in videos from YouTube and other sites you need yt-dlp, a free, open-source program.\n\nDownload it from its official page? About 25 MB (plus 45 if Deno, needed by YouTube, is missing). It is kept next to your wallpapers, installs nothing in Windows and never stays running.\n\nUse it with your own videos or ones you are allowed to download."))) { j->helper = true; Import(j, true); return; }
+                L"To bring in videos from YouTube and other sites you need yt-dlp, a free, open-source program.\n\nDownload it from its official page? About 25 MB (plus 45 if Deno, needed by YouTube, is missing). It is kept next to your wallpapers, installs nothing in Windows and never stays running.\n\nUse it with your own videos or ones you are allowed to download."), Tr(L"Descargar", L"Download"))) { j->helper = true; Import(j, true); return; }
         j->error = Tr(L"Para ese enlace hace falta yt-dlp.", L"That link needs yt-dlp.");
     }
     if (bulk) {
@@ -301,7 +290,8 @@ static const wchar_t kTypes[] = L"*.crea;*.pkg;*.mp4;*.mov;*.m4v;*.mkv;*.webm;*.
 static bool IntoEditor(const std::wstring& path);
 static void Add(const std::wstring& path, int deep = 0) {      // un archivo, o todos los de una carpeta y las que tenga dentro
     if (!deep && IntoEditor(path)) return;
-    if (IsLink(path) || !(GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_DIRECTORY)) { AddFile(path); return; }
+    DWORD what = IsLink(path) ? 0 : GetFileAttributesW(path.c_str()); if (what != 0 && path.size() >= MAX_PATH) { Say(Tr(L"Está en una carpeta con una ruta demasiado larga. Cópialo a otra, por ejemplo al escritorio, y añádelo desde ahí.", L"Its folder path is too long. Copy it somewhere else, for example to the desktop, and add it from there.")); return; } if (what == INVALID_FILE_ATTRIBUTES) { Say(Tr(L"No se encuentra ", L"Can't find ") + path.substr(path.find_last_of(L'\\') + 1) + L"."); return; }
+    if (!(what & FILE_ATTRIBUTE_DIRECTORY)) { AddFile(path); return; }
     WIN32_FIND_DATAW f; HANDLE h = FindFirstFileW((path + L"\\*").c_str(), &f); if (h == INVALID_HANDLE_VALUE) return; auto all = L";" + std::wstring(kTypes) + L";";
     do { std::wstring s = f.cFileName; auto d = s.find_last_of(L'.'); if ((f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(f.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_HIDDEN)) && s[0] != L'.' && deep < 4) { Add(path + L"\\" + s, deep + 1); continue; } if (P.queue.size() >= 2000) break; if (d == s.npos || (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue; auto e = L";*" + s.substr(d) + L";"; CharLowerW(e.data()); if (all.find(e) != all.npos) AddFile(path + L"\\" + s); } while (FindNextFileW(h, &f));
     FindClose(h);
@@ -311,18 +301,29 @@ static void PasteLink() {
     auto s = Clip(); if (!IsLink(s)) { Say(Tr(L"Copia la dirección de un vídeo (por ejemplo, de YouTube) y pulsa aquí otra vez.", L"Copy the address of a video (for example, from YouTube) and press here again.")); return; }
     P.page = PAGE_HOME; AddFile(s);
 }
+static std::shared_ptr<const std::string> Pasted() {      // la imagen que haya copiada (una captura, una foto del navegador), en PNG
+    std::shared_ptr<const std::string> png; static const UINT own = RegisterClipboardFormatW(L"PNG"); if (!OpenClipboard(P.wnd)) return png;
+    if (HANDLE h = GetClipboardData(own)) { if (auto p = (const char*)GlobalLock(h)) { png = std::make_shared<std::string>(p, GlobalSize(h)); GlobalUnlock(h); } }      // con transparencia
+    else if (auto b = (HBITMAP)GetClipboardData(CF_BITMAP)) { Com<IWICBitmap> w; Com<IWICFormatConverter> c; UINT x = 0, y = 0; P.wic->CreateFormatConverter(c.put()); if (SUCCEEDED(P.wic->CreateBitmapFromHBITMAP(b, nullptr, WICBitmapIgnoreAlpha, w.put())) && SUCCEEDED(c->Initialize(w, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) && SUCCEEDED(c->GetSize(&x, &y)) && x && y && double(x) * y < 1e8) { std::vector<BYTE> px(size_t(x) * y * 4); if (SUCCEEDED(c->CopyPixels(nullptr, x * 4, UINT(px.size()), px.data()))) { for (size_t i = 3; i < px.size(); i += 4) px[i] = 255; png = PackPixels(px.data(), x, y); } } }
+    CloseClipboard(); return png;
+}
+static bool PastePicture() {      // pasa por la misma limpieza que un archivo, y no queda nada detrás
+    auto png = Pasted(); if (!png) return false; SYSTEMTIME t; GetLocalTime(&t); wchar_t n[80]; swprintf_s(n, Tr(L"Imagen pegada %02d-%02d %02d.%02d.%02d.png", L"Pasted picture %02d-%02d %02d.%02d.%02d.png"), t.wDay, t.wMonth, t.wHour, t.wMinute, t.wSecond); auto tmp = DataDir() + n;
+    HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr); if (f == INVALID_HANDLE_VALUE) { Say(Tr(L"No se pudo pegar: no hay sitio en el disco.", L"It could not be pasted: the disk is full.")); return true; } DWORD w = 0; bool ok = WriteFile(f, png->data(), DWORD(png->size()), &w, nullptr) && w == png->size(); CloseHandle(f);
+    if (ok) { P.page = PAGE_HOME; AddFile(tmp); } auto k = new Task; k->work = [tmp](Task*) { DeleteFileW(tmp.c_str()); }; k->done = [](Task*) {}; Enqueue(k); return true;
+}
 static void AddDrop(HDROP d) {
     for (UINT i = 0, n = DragQueryFileW(d, ~0u, nullptr, 0); i < n; i++) { std::wstring s(DragQueryFileW(d, i, nullptr, 0), 0); DragQueryFileW(d, i, s.data(), (UINT)s.size() + 1); Add(s); }
     if (!P.creator) P.page = PAGE_HOME; Repaint();
 }
 static void Folder() {      // una carpeta entera
-    Com<IFileOpenDialog> d; if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(d.put())))) return; d->SetTitle(Tr(L"Elige una carpeta con vídeos o imágenes", L"Choose a folder with videos or pictures")); d->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM); if (FAILED(d->Show(P.wnd))) return;
+    Com<IFileOpenDialog> d; if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(d.put())))) return; d->SetTitle(Tr(L"Elige una carpeta con vídeos o imágenes", L"Choose a folder with videos or pictures")); d->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR); if (FAILED(d->Show(P.wnd))) return;
     Com<IShellItem> s; LPWSTR w; if (SUCCEEDED(d->GetResult(s.put())) && SUCCEEDED(s->GetDisplayName(SIGDN_FILESYSPATH, &w))) { Add(w); CoTaskMemFree(w); }
 }
 static void Browse() {
     Com<IFileOpenDialog> d; if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(d.put())))) return;
     COMDLG_FILTERSPEC f[] = {{Tr(L"Vídeos e imágenes", L"Videos and images"), kTypes}, {Tr(L"Todos", L"All files"), L"*.*"}};
-    d->SetFileTypes(2, f); d->SetTitle(Tr(L"Elige vídeos o imágenes", L"Choose videos or images")); d->SetOptions(FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
+    d->SetFileTypes(2, f); d->SetTitle(Tr(L"Elige vídeos o imágenes", L"Choose videos or images")); d->SetOptions(FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
     if (FAILED(d->Show(P.wnd))) return;
     Com<IShellItemArray> a; DWORD n = 0; if (FAILED(d->GetResults(a.put()))) return; a->GetCount(&n);
     for (DWORD i = 0; i < n; i++) { Com<IShellItem> s; LPWSTR w; if (SUCCEEDED(a->GetItemAt(i, s.put())) && SUCCEEDED(s->GetDisplayName(SIGDN_FILESYSPATH, &w))) { AddFile(w); CoTaskMemFree(w); } }
@@ -548,17 +549,9 @@ static void Slider(const std::wstring& name, const std::wstring& value, float x,
     Text(name, P.body, {x, y, x + w - 60, y + 22}, C(kText)); Text(value, P.body, {x + w - 90, y, x + w, y + 22}, C(kDim), RIGHT); Fill({r.left, cy - 2.5f, r.right, cy + 2.5f}, 2.5f, C(0xFFFFFF, .13f)); if (std::abs(cx - from) > 1) FillAcc({std::min(from, cx), cy - 2.5f, std::max(from, cx), cy + 2.5f}, 2.5f);
     P.br->SetColor(C(0xFFFFFF)); P.rt->FillEllipse({{cx, cy}, 7.5f + hot, 7.5f + hot}, P.br); FocusRing(i, {x - 5, cy - 11, x + w + 5, cy + 11}, 9);
 }
-static void TextLine(D2D1_RECT_F e, float pad) {      // el texto que se está escribiendo, con su cursor
-    float to = Width(P.text.substr(0, P.caret), P.mid), shift = std::max(0.f, to - (e.right - e.left - pad - 12)), x = e.left + pad, cy = (e.top + e.bottom) / 2;
-    P.rt->PushAxisAlignedClip({e.left + pad - 2, e.top, e.right - 4, e.bottom}, D2D1_ANTIALIAS_MODE_ALIASED); if (P.all && !P.text.empty()) Fill({x - 1 - shift, cy - 10, x + 1 - shift + Width(P.text, P.mid), cy + 10}, 3, C(kAcc, .6f));
-    Text(P.text, P.mid, {x - shift, cy - 10, x + 2000, cy + 12}, C(kText)); if (!P.all) Fill({x - shift + to, cy - 9, x + 1.5f - shift + to, cy + 9}, 0, C(0xFFFFFF)); P.rt->PopAxisAlignedClip();
-}
-static void Field(const std::wstring& key, const wchar_t* hint, const wchar_t* icon, D2D1_RECT_F b) {
-    bool on = P.edit == key; int i = AddHit(b, [key] { StartField(key); P.inBox = true; P.all = false; P.caret = P.text.size(); }); float hot = To(L"campo" + key, P.hot == i ? 1.f : 0.f), pad = icon ? 36.f : 12.f, cy = (b.top + b.bottom) / 2;
-    Fill(b, 9, C(0x000000, .28f)); Stroke({b.left + .5f, b.top + .5f, b.right - .5f, b.bottom - .5f}, 9, on ? C(kAcc) : C(0xFFFFFF, .10f + .10f * hot), on ? 1.6f : 1); if (icon) Text(icon, P.iconS, {b.left + 10, cy - 7, b.left + 30, cy + 10}, C(kLabel), CENTER);
-    auto& t = P.field[key]; if (on && !(P.text.empty() && hint)) TextLine(b, pad); else if (on) { Text(hint, P.body, {b.left + pad + 3, cy - 10, b.right - 6, cy + 12}, C(kDim, .7f)); TextLine(b, pad); } else Text(t.empty() ? hint : t, t.empty() ? P.body : P.mid, {b.left + pad, cy - 10, b.right - 6, cy + 12}, t.empty() ? C(kDim, .8f) : C(kText)); FocusRing(i, b, 9);
-}
 static void ShowMenu();
+#include "escribir.h"
+#include "pregunta.h"
 // Una fila de opciones redondas; las que no caben se guardan en «Más».
 static void MoreChips(float x, float y, float end, const std::vector<std::wstring>& names, int sel, const wchar_t* tag, std::function<void(int)> pick, std::function<void(int)> alt = nullptr, int own = 99, const wchar_t* theirs = nullptr) {      // own, theirs: a partir de cuál son otra cosa, y su nombre
     int k = 0, n = (int)names.size(); for (; k < n; k++) { float w = Width(names[k], P.body) + 26; if (x + w > end - (k + 1 < n ? 84 : 0) && k) break; D2D1_RECT_F b{x, y, x + w, y + 32}; auto id = tag + std::to_wstring(k); int i = AddHit(b, [pick, k] { pick(k); }, false, alt ? std::function<void()>([alt, k] { alt(k); }) : nullptr); float on = To(L"on" + id, sel == k ? 1.f : 0.f); Fill(b, 16, C(0xFFFFFF, .06f + .05f * To(L"hot" + id, P.hot == i ? 1.f : 0.f))); FillAcc(b, 16, on); Text(names[k], P.body, {x, y + 6, x + w, y + 30}, Mix(0xC3CADE, kOn, on), CENTER); FocusRing(i, b, 16); x += w + 8; }
@@ -621,13 +614,13 @@ static void RenameList(std::wstring t) {
 }
 static std::wstring Num(float v, const wchar_t* f); static std::wstring Weight(ULONGLONG b);
 static void Details(const std::wstring& id) {      // lo que Windows ya sabe del archivo, sin abrirlo entero
-    auto n = id.substr(id.find(L':') + 1), file = id[0] == L'v' ? VideoPath(n) : IsCreation(id) ? CreationPath(n) : IsPicture(id) ? LibraryDir() + n : std::wstring(); std::wstring r = TitleOf(id) + L"\n\n" + Tr(L"Tipo: ", L"Type: ") + (id[0] == L'v' ? Tr(L"vídeo", L"video") : IsCreation(id) ? Tr(L"creación de Light Creator", L"Light Creator creation") : IsPicture(id) ? Tr(L"imagen", L"picture") : Tr(L"escena incluida, se dibuja en directo", L"built-in scene, drawn live"));
+    auto n = id.substr(id.find(L':') + 1), file = id[0] == L'v' ? VideoPath(n) : IsCreation(id) ? CreationPath(n) : IsPicture(id) ? LibraryDir() + n : std::wstring(); std::wstring r = std::wstring(Tr(L"Tipo: ", L"Type: ")) + (id[0] == L'v' ? Tr(L"vídeo", L"video") : IsCreation(id) ? Tr(L"creación de Light Creator", L"Light Creator creation") : IsPicture(id) ? Tr(L"imagen", L"picture") : Tr(L"escena incluida, se dibuja en directo", L"built-in scene, drawn live"));
     auto named = (decltype(&PSGetPropertyKeyFromName))(void*)GetProcAddress(LoadLibraryExW(L"propsys.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), "PSGetPropertyKeyFromName"); if (Com<IPropertyStore> ps; named && !file.empty() && SUCCEEDED(SHGetPropertyStoreFromParsingName(file.c_str(), nullptr, GPS_BESTEFFORT, IID_PPV_ARGS(ps.put())))) {
         auto num = [&](const wchar_t* key) { PROPERTYKEY k; PROPVARIANT v; PropVariantInit(&v); ULONGLONG x = 0; if (SUCCEEDED(named(key, &k)) && SUCCEEDED(ps->GetValue(k, &v))) x = v.vt == VT_UI8 ? v.uhVal.QuadPart : v.vt == VT_UI4 ? v.ulVal : 0; PropVariantClear(&v); return x; }; bool vid = id[0] == L'v'; auto w = num(vid ? L"System.Video.FrameWidth" : L"System.Image.HorizontalSize"), h = num(vid ? L"System.Video.FrameHeight" : L"System.Image.VerticalSize"), t = vid ? num(L"System.Media.Duration") : 0, f = vid ? num(L"System.Video.FrameRate") : 0;
         if (w && h) r += Tr(L"\nTamaño: ", L"\nSize: ") + std::to_wstring(w) + L" × " + std::to_wstring(h); if (t) r += Tr(L"\nDuración: ", L"\nLength: ") + Num(float(t / 1e7), L"%.1f") + L" s"; if (f) r += Tr(L"\nImágenes por segundo: ", L"\nFrames per second: ") + std::to_wstring((f + 500) / 1000);
     }
     if (WIN32_FILE_ATTRIBUTE_DATA a; !file.empty() && GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &a)) r += Tr(L"\nPesa: ", L"\nWeight: ") + Weight(ULONGLONG(a.nFileSizeHigh) << 32 | a.nFileSizeLow); if (auto by = CfgIn(L"autores", id); !by.empty()) r += Tr(L"\nAutor y licencia: ", L"\nAuthor and licence: ") + by; if (!file.empty()) r += Tr(L"\n\nEstá en:\n", L"\n\nLocated in:\n") + file;
-    MessageBoxW(P.wnd, r.c_str(), Tr(L"Detalles", L"Details"), MB_OK);
+    Prompt(TitleOf(id), r, {Tr(L"Cerrar", L"Close")});
 }
 static void MoreMenu(const std::wstring& id) {      // lo que se usa de vez en cuando
     auto at = P.menuAt; P.menu.clear(); auto add = [](const wchar_t* icon, std::wstring label, std::function<void()> f) { P.menu.push_back({icon, std::move(label), std::move(f)}); };
@@ -636,7 +629,7 @@ static void MoreMenu(const std::wstring& id) {      // lo que se usa de vez en c
     if (id != L"original") add(L"\xE72E", Tr(L"Poner en la pantalla de bloqueo", L"Set on the lock screen"), [id] { OnLock(id); });
     if (id != L"original") add(L"\xE714", Tr(L"Guardar como vídeo MP4…", L"Save as MP4 video…"), [id] { Film(id); });
     if (IsCreation(id)) add(L"\xE74E", Tr(L"Guardar en un archivo", L"Save to a file"), [id] { ToFile(id); });
-    if (id[0] != L'e' && id != L"original") add(L"\xE8B7", Tr(L"Abrir su carpeta", L"Open its folder"), [id] { auto f = IsCreation(id) ? CreationPath(id.substr(7)) : id[0] == L'v' ? VideoPath(id.substr(6)) : PosterPath(id, 0, 0); ShellExecuteW(P.wnd, nullptr, L"explorer.exe", (L"/select,\"" + f + L"\"").c_str(), nullptr, SW_SHOW); });
+    if (id[0] != L'e' && id != L"original") add(L"\xE8B7", Tr(L"Abrir su carpeta", L"Open its folder"), [id] { auto f = IsCreation(id) ? CreationPath(id.substr(7)) : id[0] == L'v' ? VideoPath(id.substr(6)) : PosterPath(id, 0, 0); Explorer(L"/select,\"" + f + L"\""); });
     if (id != L"original") add(L"\xE946", Tr(L"Detalles", L"Details"), [id] { Details(id); });
     ShowMenu(); P.menuAt = at;
 }
@@ -750,12 +743,29 @@ static void ScreensPage(float slide) {
 #include "accesible.h"
 #include "mandos.h"
 #include "personal.h"
+// ---------- Tamaño de la ventana ----------
+// Lo que se elige en Aspecto, o con Ctrl y + o -, agranda letras y botones a la vez. Nunca tanto que la ventana no quepa en la pantalla.
+static const int kSizes[] = {90, 100, 110, 125, 150};
+static float Sized(UINT dpi) {
+    float b = dpi / 96.f; MONITORINFO mi{sizeof mi}; if (!GetMonitorInfoW(MonitorFromWindow(P.wnd, MONITOR_DEFAULTTOPRIMARY), &mi)) return b;
+    float most = std::min((mi.rcWork.right - mi.rcWork.left) / (1000 * b), (mi.rcWork.bottom - mi.rcWork.top) / (640 * b)); return b * std::clamp(CfgInt(L"tamano", 100) / 100.f, .9f, std::max(1.f, most));
+}
+static std::wstring Simple(const std::wstring& s); static void GoPage(int page, int part);
+static void Grow(int pct) {
+    float was = P.dpi; CfgSet(L"tamano", std::to_wstring(pct)); P.dpi = Sized(GetDpiForWindow(P.wnd)); P.menu.clear(); if (P.dpi != was) DropTarget();
+    if (!IsZoomed(P.wnd) && P.dpi > was) {      // la ventana crece si lo de dentro ya no cabría
+        RECT r; GetWindowRect(P.wnd, &r); MONITORINFO mi{sizeof mi}; GetMonitorInfoW(MonitorFromWindow(P.wnd, MONITOR_DEFAULTTONEAREST), &mi); auto& wa = mi.rcWork; LONG w = std::min(std::max(r.right - r.left, LONG(1000 * P.dpi)), wa.right - wa.left), h = std::min(std::max(r.bottom - r.top, LONG(640 * P.dpi)), wa.bottom - wa.top);
+        if (w != r.right - r.left || h != r.bottom - r.top) SetWindowPos(P.wnd, nullptr, std::clamp(r.left, wa.left, wa.right - w), std::clamp(r.top, wa.top, wa.bottom - h), w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    int real = int(std::lround(P.dpi * 9600 / GetDpiForWindow(P.wnd))); Say(Tr(L"Tamaño de letras y botones: ", L"Text and button size: ") + std::to_wstring(real) + L" %" + (real + 1 < pct ? Tr(L", lo máximo que cabe en esta pantalla", L", the most that fits on this screen") : L""));
+}
+static void GrowBy(int way) { int now = CfgInt(L"tamano", 100), to = way ? now : 100; if (way > 0) { for (int k : kSizes) if (k > now) { to = k; break; } } else if (way < 0) for (int k : kSizes) if (k < now) to = k; if (to != now || !way) Grow(to); }
 static void Redye(); static void Edge_(); static void Chance(); static void Restyle(std::initializer_list<std::pair<const wchar_t*, int>> set, bool again = false);
 #include "copia.h"
 static void Forgotten(const std::wstring& id) { Tc.erase(id); if (Z.id == id) { KillTimer(P.wnd, 7); Z.dirty = false; Z.id.clear(); Z.shown.reset(); Z.undo.clear(); Z.redo.clear(); } }
 static bool Copied() { return Z.have; }
 static void PasteMany(const std::vector<std::wstring>& ids) {      // los ajustes copiados en «Personalizar», en todos los marcados
-    Keep_(); bool used = false; for (auto& id : ids) { if (id == L"original") continue; Forgotten(id); SaveTouch(id, Z.copied); SetLook(id, Z.tint); DropFitted(id.substr(id.find(L':') + 1)); used |= InUse(id); } P.chosen.clear(); if (used) Tell(WMA_RELOAD); Refresh(); Say(Tr(L"Ajustes pegados. Los originales no se tocan.", L"Settings pasted. The originals are not touched."));
+    Keep_(); bool used = false, kept = true; for (auto& id : ids) { if (id == L"original") continue; Forgotten(id); kept &= SaveTouch(id, Z.copied); SetLook(id, Z.tint); DropFitted(id.substr(id.find(L':') + 1)); used |= InUse(id); } P.chosen.clear(); if (used) Tell(WMA_RELOAD); Refresh(); Say(kept ? Tr(L"Ajustes pegados. Los originales no se tocan.", L"Settings pasted. The originals are not touched.") : Tr(L"No se han podido pegar en todos. Comprueba que haya sitio en el disco.", L"They could not be pasted on all of them. Check that the disk has free space."));
 }
 // Si se mueve. Como IsAnimated, pero con los retoques que ya se han leído: aquí se pregunta en cada repintado.
 static bool Moves(const std::wstring& id) { if (!IsPicture(id)) return IsAnimated(id); if (!CfgIn(L"vida", id).empty()) return true; if (!Tc.count(id)) TouchOf(id); auto c = TouchOf(id); if (!c || c->layers.empty()) return false; if (c->layers.size() > 1 || !c->layers[0].keys.empty() || !c->layers[0].code.empty()) return true; for (auto& f : c->layers[0].fx) if (f.on && kFx[f.id].live) return true; return false; }
@@ -793,25 +803,37 @@ static void Cards(float left, float right, float base, float clip, float bottom)
     std::vector<int> V; auto& find = P.field[L"#buscar"]; std::wstring lot; if (P.show >= 6) { auto all = CfgKeys(L"listas"); if (P.show - 6 < (int)all.size()) lot = L"|" + CfgIn(L"listas", all[P.show - 6]); } for (int k = 0; k < (int)P.items.size(); k++) { auto& i = P.items[k]; bool vid = i.id.rfind(L"video:", 0) == 0, pic = IsPicture(i.id), art = IsCreation(i.id); if (Match(i.title, find) && (P.show == 0 || (P.show == 1 && i.fav) || (P.show == 2 && vid) || (P.show == 5 && art) || (P.show == 3 && !vid && !pic && !art && i.id != L"original") || (P.show == 4 && (pic || i.id == L"original")) || (!lot.empty() && lot.find(L"|" + i.id + L"|") != lot.npos))) V.push_back(k); }
     P.listed.clear(); for (int k : V) P.listed.push_back(P.items[k].id); if (!P.chosen.empty()) { std::unordered_map<std::wstring, int> here; for (auto& id : P.listed) here[id] = 1; P.chosen.erase(std::remove_if(P.chosen.begin(), P.chosen.end(), [&](auto& id) { return !here.count(id); }), P.chosen.end()); }      // lo que no se ve no sigue marcado
     int n = (int)V.size() + 1; auto T = Lay_(left, right, n); float y0 = base, rise = (1 - To(L"pagina", 1.f)) * 26; P.maxScroll = std::max(0.f, base + To(L"desplaza", P.scroll) + T.Tall(n) + 40 - bottom); if (!P.reveal.empty()) { for (int k = 0; k < n - 1; k++) if (P.items[V[k]].id == P.reveal) P.scroll = std::clamp(base + To(L"desplaza", P.scroll) + T.At(k).top - clip - 60, 0.f, P.maxScroll); P.reveal.clear(); }
-    P.scroll = std::clamp(P.scroll, 0.f, P.maxScroll); P.clipTop = clip; P.clipBottom = bottom; P.rt->PushAxisAlignedClip({left - 24, clip, right + 24, bottom}, D2D1_ANTIALIAS_MODE_ALIASED); std::wstring over;
+    P.scroll = std::clamp(P.scroll, 0.f, P.maxScroll); P.clipTop = clip; P.clipBottom = bottom; P.rt->PushAxisAlignedClip({left - 24, clip, right + 24, bottom}, D2D1_ANTIALIAS_MODE_ALIASED);
+    // Primero, el sitio de todas, siempre en el mismo orden. Si el orden dependiera de cuál está bajo el ratón, su número cambiaría con él, el ratón parecería saltar de una tarjeta a otra y parpadearían todas.
+    const int first = (int)P.hits.size(); std::vector<D2D1_RECT_F> spot(n); std::vector<char> lifted(n);
+    for (int k = 0; k < n; k++) {
+        auto a = T.At(k); float y = y0 + a.top + rise * (1 + a.top / 400); spot[k] = {a.left, y, a.right, y + a.bottom - a.top}; if (k == n - 1) { AddHit(spot[k], Browse, true); continue; }
+        auto& id = P.items[V[k]].id; AddHit(spot[k], [id] { if (!Choosing(id)) Use(id); }, true, [id] { OpenMenu(id); }); P.hits.back().id = id; lifted[k] = y < bottom + 40 && spot[k].bottom > clip - 40 && To(L"t" + id, P.over == id ? 1.f : 0.f) > .02f;
+    }
+    if (static std::wstring naming; naming != P.edit) { naming = P.edit; for (int k = 0; k < n - 1 && !naming.empty(); k++) if (P.items[V[k]].id == naming && spot[k].bottom > bottom - 12) P.scroll = std::min(P.scroll + spot[k].bottom - bottom + 20, P.maxScroll); }      // el nombre se escribe al pie de la tarjeta: que se vea
+    if (V.empty()) {      // nada que enseñar: se dice por qué y qué se puede hacer
+        bool seek = !Simple(find).empty(); float x = spot[0].right + 28, y = spot[0].top + 14; static const wchar_t* const why[][2] = {{L"Todavía no hay ningún fondo.", L"There are no wallpapers yet."}, {L"Aún no tienes favoritos. Pulsa la estrella de un fondo para verlo aquí.", L"No favourites yet. Press the star of a wallpaper to see it here."}, {L"Aún no tienes vídeos.", L"No videos yet."}, {L"No hay escenas en directo.", L"There are no live scenes."}, {L"Aún no tienes imágenes.", L"No pictures yet."}, {L"Aún no has creado ninguno. En «Crear» puedes empezar con una idea.", L"You haven't made one yet. In «Create» you can start from an idea."}, {L"Esta lista está vacía. Añádele fondos con el botón derecho.", L"This list is empty. Add wallpapers with the right button."}};
+        Text(seek ? Tr(L"Ninguno de tus fondos se llama así", L"None of your wallpapers has that name") : Tr(L"Aquí no hay nada todavía", L"Nothing here yet"), P.head, {x, y, right, y + 28}, C(kText)); auto& w = why[std::clamp(P.show, 0, 6)]; Text(seek ? Tr(L"Puedes buscarlo entre los que comparte la gente.", L"You can look for it among the ones people share.") : Tr(w[0], w[1]), P.wrap, {x, y + 34, right, y + 78}, C(kDim));
+        if (seek) { Button(L"\xE774", Tr(L"Buscar en la Galería", L"Search the Gallery"), {x, y + 72, x + 210, y + 112}, true, [] { auto t = P.field[L"#buscar"]; EndEdit(false); P.field[L"#buscar"].clear(); GoPage(PAGE_GALLERY, -1); P.field[L"#galeria"] = t; }, true); Button(L"\xE711", Tr(L"Borrar la búsqueda", L"Clear search"), {x + 222, y + 72, x + 412, y + 112}, false, [] { P.field[L"#buscar"].clear(); EndEdit(false); }, true); }
+    }
     for (int pass = 0; pass < 2; pass++) for (int k = 0; k < n; k++) {      // la que está bajo el ratón se pinta la última: crece por encima de sus vecinas
-        auto a = T.At(k); float x = a.left, cw = a.right - a.left, ch = a.bottom - a.top, y = y0 + a.top + rise * (1 + a.top / 400); D2D1_RECT_F c{x, y, x + cw, y + ch}; bool last = k == n - 1, seen = y < bottom + 40 && y + ch > clip - 40; auto id = last ? std::wstring() : P.items[V[k]].id; bool top = seen && !last && To(L"t" + id, P.over == id ? 1.f : 0.f) > .02f; if (top != (pass == 1)) continue;
-        if (last) { int i = AddHit(c, Browse, true); if (y > bottom || y + ch < clip) continue; float hot = To(L"arrastra", P.hot == i ? 1.f : 0.f); Fill(c, 12, C(0xFFFFFF, .025f + .04f * hot)); Stroke({c.left + 1, c.top + 1, c.right - 1, c.bottom - 1}, 12, Mix(0x6A7086, kGlow, hot), 1.4f, P.dash); Text(L"\xE710", P.iconL, {x, y + ch / 2 - 34, x + cw, y + ch / 2}, C(kLabel), CENTER); Text(Tr(L"Arrastra aquí un vídeo, imagen o carpeta", L"Drop a video, picture or folder here"), P.small_, {x + 12, y + ch / 2 + 8, x + cw - 12, y + ch / 2 + 40}, C(kDim), CENTER); FocusRing(i, c, 12); continue; }
-        auto& it = P.items[V[k]]; int i = AddHit(c, [id] { if (!Choosing(id)) Use(id); }, true, [id] { OpenMenu(id); }); if (!seen) { if ((y > bottom + 900 || y + ch < clip - 900) && it.thumb) { it.thumb.reset(); it.tried = false; } continue; } if (P.hot == i) over = id; float hot = P.anim[L"t" + id], g = 7 * hot; bool big = cw > T.cw * 1.5f; if (big) Enlarge(it); Thumb(it); bool sel = Each() ? P.on[P.target] == id : P.current == id, own = id != L"original"; float on = To(L"s" + id, sel ? 1.f : 0.f), down = To(L"baja" + id, P.hot == i && P.press ? 1.f : 0.f); g -= 4 * down; D2D1_RECT_F b{c.left - g, c.top - g * .56f, c.right + g, c.bottom + g * .56f};
+        if (lifted[k] != pass) continue; const auto c = spot[k]; const int i = first + k; float x = c.left, y = c.top, cw = c.right - c.left, ch = c.bottom - c.top; bool last = k == n - 1, seen = y < bottom + 40 && y + ch > clip - 40; auto id = last ? std::wstring() : P.items[V[k]].id;
+        if (last) { if (y > bottom || y + ch < clip) continue; float hot = To(L"arrastra", P.hot == i ? 1.f : 0.f); Fill(c, 12, C(0xFFFFFF, .025f + .04f * hot)); Stroke({c.left + 1, c.top + 1, c.right - 1, c.bottom - 1}, 12, Mix(0x6A7086, kGlow, hot), 1.4f, P.dash); Text(L"\xE710", P.iconL, {x, y + ch / 2 - 34, x + cw, y + ch / 2}, C(kLabel), CENTER); Text(Tr(L"Arrastra aquí un vídeo, imagen o carpeta", L"Drop a video, picture or folder here"), P.small_, {x + 12, y + ch / 2 + 8, x + cw - 12, y + ch / 2 + 40}, C(kDim), CENTER); FocusRing(i, c, 12); continue; }
+        auto& it = P.items[V[k]]; if (!seen) { if ((y > bottom + 900 || y + ch < clip - 900) && it.thumb) { it.thumb.reset(); it.tried = false; } continue; } float hot = P.anim[L"t" + id], g = 7 * hot; bool big = cw > T.cw * 1.5f; if (big) Enlarge(it); Thumb(it); bool sel = Each() ? P.on[P.target] == id : P.current == id, own = id != L"original"; float on = To(L"s" + id, sel ? 1.f : 0.f), down = To(L"baja" + id, P.hot == i && P.press ? 1.f : 0.f); g -= 4 * down; D2D1_RECT_F b{c.left - g, c.top - g * .56f, c.right + g, c.bottom + g * .56f};
         if (hot > .02f) for (int q = 6; q > 0; q--) Stroke({b.left - q * 1.5f, b.top - q * 1.5f + 5, b.right + q * 1.5f, b.bottom + q * 1.5f + 5}, 12 + q * 1.5f, Raw(0, .075f * hot), 3); if (on > .01f) for (int q = 5; q > 0; q--) Stroke({b.left - q * 1.6f, b.top - q * 1.6f, b.right + q * 1.6f, b.bottom + q * 1.6f}, 12 + q * 1.6f, C(kAcc, .10f * on), 3);
         Fill(b, 12, C(Blend(kInk, 0xFFFFFF, .06f))); if (it.thumb) Pic(it.thumb, b, b, 12, To(L"mini" + id, 1.f), 1 + .03f * hot); else if (it.tried) { Ramp(b, {b.left, b.top}, {b.right, b.bottom}, C(kPicked), C(kInk), 12); Text(L"\xE91B", P.iconL, {b.left, (b.top + b.bottom) / 2 - 16, b.right, b.bottom}, C(kLabel), CENTER); }
         if (P.over == id && P.motion && own && Moves(id) && GetTickCount64() - P.overAt > 260 && P.menu.empty()) { auto& q = Play(L"tarjeta"); q.drawn = true; q.box = b; StageId(q.s, id, TouchOf(id)); StageSize(q.s, UINT(std::min(560.f, (cw + 14) * P.dpi)), UINT(std::min(315.f, (ch + 8) * P.dpi))); StageMouse(q.s, (P.at.x - b.left) / (b.right - b.left), (P.at.y - b.top) / (b.bottom - b.top), true); StageView v; auto live = See(q, &v); float in = To(L"vivo" + id, live && v.fresh ? 1.f : 0.f); if (live && v.fresh) Live(q, live, b, b, 12, in); }      // cobra vida bajo el ratón
         D2D1_RECT_F foot{b.left, b.bottom - 74, b.right, b.bottom}; P.rt->PushAxisAlignedClip(foot, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE); Ramp(b, {0, b.bottom - 74}, {0, b.bottom}, C(0x05060A, 0), C(0x05060A, .86f), 12); P.rt->PopAxisAlignedClip();
-        if (P.edit == id) { D2D1_RECT_F e{b.left + 10, b.bottom - 38, b.right - 10, b.bottom - 8}; Fill(e, 7, C(kInk)); Stroke(e, 7, C(kAcc), 1.5f); TextLine(e, 8); AddHit(e, [] { P.inBox = true; P.all = false; P.caret = P.text.size(); }, true); }
+        if (P.edit == id) { D2D1_RECT_F e{b.left + 10, b.bottom - 38, b.right - 10, b.bottom - 8}; Fill(e, 7, C(kInk)); Stroke(e, 7, C(kAcc), 1.5f); TextLine(e, 8); Writable(AddHit(e, [] { P.inBox = true; }, true), id, 8); }
         else { bool tune = id == P.tuning && P.tuned >= 0; Text(it.title, big ? P.head : P.mid, {b.left + 13, b.bottom - (big ? 46 : 43), b.right - 13 - 96 * hot, b.bottom - 20}, C(0xFFFFFF)); std::wstring sub2 = tune ? Tr(L"Optimizando ", L"Optimising ") + std::to_wstring(P.tuned) + L" %" : Kind_(id); if (own && !Tc.count(id)) TouchOf(id); if (TouchOf(id)) sub2 += Tr(L", personalizado", L", customised"); Text(sub2, P.small_, {b.left + 13, b.bottom - 24, b.right - 13 - 96 * hot, b.bottom - 6}, C(0xFFFFFF, .68f)); }
         if (sel || on > .01f) { std::wstring w; if (Each()) for (size_t m = 0; m < P.on.size(); m++) if (P.on[m] == id) w += (w.empty() ? L"" : L", ") + std::to_wstring(m + 1); float tw = w.empty() ? 0 : Width(w, P.small_) + 6; D2D1_RECT_F q{b.left + 10, b.top + 10, b.left + 42 + tw, b.top + 32}; FillAcc(q, 11, on); D2D1_RECT_F eq{q.left + 9, q.top + 3, q.left + 24, q.top + 18}; if (eq.top > clip && eq.bottom < bottom) Pulse(eq, [q, on] { double t = GetTickCount64() / 1000.; bool go = P.state == HS_PLAYING || P.state == HS_PAUSED; for (int e = 0; e < 3; e++) { float h = 4 + (go && P.motion ? 7 * std::abs(std::sin(float(t * (2.1 + e * .7) + e))) : 3); Fill({q.left + 10 + e * 4.6f, q.top + 16 - h, q.left + 13 + e * 4.6f, q.top + 16}, 1, C(kOn, on)); } }); if (tw > 0) Text(w, P.small_, {q.left + 27, q.top + 3, q.right, q.bottom}, C(kOn, on)); Stroke({b.left + 1, b.top + 1, b.right - 1, b.bottom - 1}, 11.5f, C(kGlow, on), 2); }
-        auto dot = [&](int k2, const wchar_t* icon, std::function<void()> act, float show, UINT col) { if (show < .02f) return; float cx = b.right - 22 - k2 * 31.f; D2D1_RECT_F q{cx - 14, b.bottom - 40, cx + 14, b.bottom - 12}; int n2 = AddHit(q, std::move(act), true); if (P.hot == n2) over = id; Fill(q, 14, C(P.hot == n2 ? 0xFFFFFF : 0x000000, (P.hot == n2 ? .26f : .42f) * show)); Text(icon, P.iconS, {q.left, q.top + 7, q.right, q.bottom}, C(col, show), CENTER); }; if (P.edit != id && P.chosen.empty()) { dot(0, L"\xE712", [id] { P.mouse = P.at; OpenMenu(id); }, hot, 0xFFFFFF); if (own) dot(1, L"\xE771", [id] { Customise(id); }, hot, 0xFFFFFF); dot(own ? 2 : 1, it.fav ? L"\xE735" : L"\xE734", [id] { Favorite(id); }, hot, it.fav ? 0xFFD166 : 0xFFFFFF); }
+        auto dot = [&](int k2, const wchar_t* icon, std::function<void()> act, float show, UINT col) { if (show < .02f) return; float cx = b.right - 22 - k2 * 31.f; D2D1_RECT_F q{cx - 14, b.bottom - 40, cx + 14, b.bottom - 12}; int n2 = AddHit(q, std::move(act), true); Fill(q, 14, C(P.hot == n2 ? 0xFFFFFF : 0x000000, (P.hot == n2 ? .26f : .42f) * show)); Text(icon, P.iconS, {q.left, q.top + 7, q.right, q.bottom}, C(col, show), CENTER); }; if (P.edit != id && P.chosen.empty()) { dot(0, L"\xE712", [id] { P.mouse = P.at; OpenMenu(id); }, hot, 0xFFFFFF); if (own) dot(1, L"\xE771", [id] { Customise(id); }, hot, 0xFFFFFF); dot(own ? 2 : 1, it.fav ? L"\xE735" : L"\xE734", [id] { Favorite(id); }, hot, it.fav ? 0xFFD166 : 0xFFFFFF); }
         if (float pick = To(L"elige" + id, Chosen(id) ? 1.f : 0.f), see = std::max({pick, hot, P.chosen.empty() ? 0.f : .8f}); own && see > .02f && P.edit != id) {      // el círculo para marcar varios
-            float cx = b.left + 24, cy = b.top + (sel ? 52 : 24); D2D1_RECT_F q{cx - 14, cy - 14, cx + 14, cy + 14}; int n3 = AddHit(q, [id] { Choose(id); }, true); if (P.hot == n3) over = id; if (pick > .01f) Stroke({b.left + 1.5f, b.top + 1.5f, b.right - 1.5f, b.bottom - 1.5f}, 11, C(kGlow, pick), 3); P.br->SetColor(C(0, .45f * see)); P.rt->FillEllipse({{cx, cy}, 11, 11}, P.br); P.br->SetColor(C(kAcc, pick)); P.rt->FillEllipse({{cx, cy}, 11, 11}, P.br); P.br->SetColor(C(0xFFFFFF, (P.hot == n3 ? 1.f : .8f) * see)); P.rt->DrawEllipse({{cx, cy}, 10.5f, 10.5f}, P.br, 1.5f); Text(L"\xE73E", P.iconS, {cx - 10, cy - 7, cx + 10, cy + 9}, C(kOn, pick), CENTER); }
+            float cx = b.left + 24, cy = b.top + (sel ? 52 : 24); D2D1_RECT_F q{cx - 14, cy - 14, cx + 14, cy + 14}; int n3 = AddHit(q, [id] { Choose(id); }, true); if (pick > .01f) Stroke({b.left + 1.5f, b.top + 1.5f, b.right - 1.5f, b.bottom - 1.5f}, 11, C(kGlow, pick), 3); P.br->SetColor(C(0, .45f * see)); P.rt->FillEllipse({{cx, cy}, 11, 11}, P.br); P.br->SetColor(C(kAcc, pick)); P.rt->FillEllipse({{cx, cy}, 11, 11}, P.br); P.br->SetColor(C(0xFFFFFF, (P.hot == n3 ? 1.f : .8f) * see)); P.rt->DrawEllipse({{cx, cy}, 10.5f, 10.5f}, P.br, 1.5f); Text(L"\xE73E", P.iconS, {cx - 10, cy - 7, cx + 10, cy + 9}, C(kOn, pick), CENTER); }
         if (it.fav && hot < .9f) { P.br->SetColor(C(0, .5f * (1 - hot))); P.rt->FillEllipse({{b.right - 21, b.top + 20}, 13, 13}, P.br); } if (it.fav && hot < .9f) Text(L"\xE735", P.iconS, {b.right - 31, b.top + 13, b.right - 11, b.top + 31}, C(0xFFD166, 1 - hot), CENTER); FocusRing(i, b, 12);
     }
-    P.rt->PopAxisAlignedClip(); if (over != P.over) { P.over = over; P.overAt = GetTickCount64(); if (!over.empty()) SetTimer(P.wnd, 8, 280, nullptr); Repaint(); }
-    if (P.maxScroll > 0) { float hgt = bottom - clip, all = hgt + P.maxScroll, bar = std::max(40.f, hgt * hgt / all), y = clip + (hgt - bar) * To(L"desplaza", P.scroll) / P.maxScroll; Fill({P.w - 9, y, P.w - 6, y + bar}, 1.5f, C(0xFFFFFF, .24f)); }
+    P.rt->PopAxisAlignedClip(); std::wstring over; if (P.hot >= first && P.hot < (int)P.hits.size()) for (int k = 0; k < n - 1; k++) if (auto& q = spot[k]; P.at.x >= q.left && P.at.x < q.right && P.at.y >= std::max(q.top, clip) && P.at.y < q.bottom) { over = P.items[V[k]].id; break; }
+    if (over != P.over) { if (Tracing()) Log(L"   ratón sobre: %s", over.empty() ? L"ninguno" : over.c_str()); P.over = over; P.overAt = GetTickCount64(); if (!over.empty()) SetTimer(P.wnd, 8, 280, nullptr); Repaint(); }
 }
 static void Drawer() {      // ajustes rápidos: salen de un lado y se van al pulsar fuera
     float k = To(L"cajon", P.drawer ? 1.f : 0.f); if (k < .005f) return; Fill({0, 0, P.w, P.h}, 0, Raw(0, .5f * k)); if (P.drawer) P.hits.clear(); if (P.drawer) AddHit({0, 0, P.w, P.h}, [] { P.drawer = false; }); float x0 = P.w - (kSide + 12) * k; D2D1_RECT_F s{x0, 12, x0 + kSide, P.h - 12}; Fill(s, 16, C(Blend(kInk, 0xFFFFFF, .075f))); if (P.drawer) AddHit(s, [] {});
@@ -839,7 +861,7 @@ static void FirstSteps(D2D1_RECT_F b, float a) {
     float gap = 14, w = (b.right - b.left - gap * 2) / 3; for (int k = 0; k < 3; k++) { D2D1_RECT_F c{b.left + (w + gap) * k, b.top + 38, b.left + (w + gap) * k + w, b.bottom}; int i = AddHit(c, way[k].go); float hot = To(L"puerta" + std::to_wstring(k), P.hot == i ? 1.f : 0.f); Fill(c, 14, C(0xFFFFFF, (.06f + .05f * hot) * a)); Stroke({c.left + .5f, c.top + .5f, c.right - .5f, c.bottom - .5f}, 14, C(kGlow, (.18f + .6f * hot) * a), 1); FillAcc({c.left + 18, c.top + 20, c.left + 58, c.top + 60}, 12, a); Text(way[k].icon, P.icon, {c.left + 18, c.top + 29, c.left + 58, c.top + 60}, C(kOn, a), CENTER); Text(way[k].name, P.mid, {c.left + 72, c.top + 18, c.right - 12, c.top + 42}, C(kText, a)); Text(way[k].help, P.wrap, {c.left + 72, c.top + 43, c.right - 12, c.bottom - 6}, C(kDim, a)); FocusRing(i, c, 14); }
 }
 static void Home(float slide) {
-    float l = kNav + kPad, r = P.w - kPad, sc = To(L"desplaza", P.scroll), hero = std::clamp(P.h * (Novice() ? .58f : .68f), 360.f, 780.f), y1 = hero - sc; HeroEnd = y1; auto id = P.on.empty() ? P.current : P.on[P.target]; Measure();
+    float l = kNav + kPad, r = P.w - kPad, sc = To(L"desplaza", P.scroll), hero = std::clamp(P.h * (Novice() ? .54f : .57f), 360.f, 720.f), y1 = hero - sc; HeroEnd = y1; auto id = P.on.empty() ? P.current : P.on[P.target]; Measure();
     if (y1 > 0) { Dusk dusk;      // la portada: tu fondo, en vivo y a sangre
         D2D1_RECT_F h{kNav, 0, P.w, y1}, all{kNav, -sc * .45f, P.w, hero - sc * .45f}; P.rt->PushAxisAlignedClip(h, D2D1_ANTIALIAS_MODE_ALIASED); auto& q = Play(L"portada"); q.box = h; q.drawn = true; float vw = all.right - all.left, vh = hero, z = std::min(1.f, 1600 / (vw * P.dpi)); StageId(q.s, id, TouchOf(id)); StageSize(q.s, UINT(vw * P.dpi * z), UINT(vh * P.dpi * z)); StageFit(q.s, FIT_FILL); StageTime(q.s, -1, P.state != HS_MANUAL, P.mons.empty() ? 1 : OptionsOf(P.mons[P.target]).speed / 100.); { float mx = (P.at.x - all.left) / vw, my = (P.at.y - all.top) / vh; StageMouse(q.s, mx, my, my < 1 && my > 0 && mx > 0); }
         StageView v; auto film = See(q, &v); for (auto& it : P.items) if (it.id == id) Enlarge(it); auto t = ThumbOf(id); bool ready = film && v.mine; float in = To(L"entra", ready ? 1.f : 0.f); if (t && in < 1) Pic(t, all, all, 0, 1, 1, true); if (ready) Live(q, film, all, h, 0, in); if (Lit.from != P.last) { P.last = Lit.from; P.anim[L"entra"] = 0; }
@@ -917,131 +939,7 @@ static void Settings(float slide) {
 }
 
 // ---------- Galería ----------
-// Todo lo de internet va en otros hilos y solo mientras esta página está abierta. En cola quedan las miniaturas que se ven.
-static struct { SRWLOCK lock = SRWLOCK_INIT; std::vector<Shared> want; std::vector<std::wstring> asked; HANDLE wake = nullptr; } N;
-enum { NET_INDEX, NET_THUMB, NET_OWNER, NET_GONE, NET_COUNTS, NET_FOUND, NET_NEWS };
-struct Index { std::vector<Shared> all; std::wstring newer; bool ok; };
-struct Sent { Upload u; std::wstring id, error; bool ok; };
-static const wchar_t* const kTags[][2] = {{L"Anime", L"Anime"}, {L"Naturaleza", L"Nature"}, {L"Espacio", L"Space"}, {L"Ciudad", L"City"}, {L"Abstracto", L"Abstract"}, {L"Juegos", L"Games"}, {L"Cine y series", L"Film and TV"}, {L"Dibujo", L"Artwork"}, {L"Ciencia ficción", L"Sci-fi"}, {L"Fantasía", L"Fantasy"}, {L"Coches", L"Cars"}, {L"Animales", L"Animals"}, {L"Música", L"Music"}, {L"Retro", L"Retro"}, {L"Minimalista", L"Minimal"}, {L"Relajante", L"Relaxing"}, {L"Otros", L"Other"}};      // hasta tres por fondo, separadas por comas
-static bool Tagged(const Shared& g, int k) { return (L"," + g.tag + L",").find(L"," + std::wstring(kTags[k][0]) + L",") != g.tag.npos; }
-static std::wstring TagsOf(const Shared& g) { std::wstring r; for (int k = 0; k < (int)std::size(kTags); k++) if (Tagged(g, k)) r += (r.empty() ? L"" : L", ") + std::wstring(Tr(kTags[k][0], kTags[k][1])); return r.empty() ? g.tag : r; }
-static const wchar_t* const kLicenses[] = {L"CC BY 4.0", L"CC BY-NC 4.0", L"CC0"};
-
-static void Thumbs(const Shared& s) {
-    if (std::find(N.asked.begin(), N.asked.end(), s.id) != N.asked.end()) return; N.asked.push_back(s.id); AcquireSRWLockExclusive(&N.lock); N.want.push_back(s); ReleaseSRWLockExclusive(&N.lock);
-    if (!N.wake) { N.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr); for (int k = 0; k < 3; k++) CloseHandle(CreateThread(nullptr, 0, [](void*) -> DWORD { for (;;) { Shared n; bool more; AcquireSRWLockExclusive(&N.lock); if (!N.want.empty()) { n = N.want.back(); N.want.pop_back(); } more = !N.want.empty(); ReleaseSRWLockExclusive(&N.lock); if (more) SetEvent(N.wake); if (n.id.empty()) { WaitForSingleObject(N.wake, INFINITE); continue; } auto p = GalleryThumb(n); PostMessageW(P.wnd, WMA_NET, NET_THUMB, (LPARAM)new std::wstring(p.empty() ? L"" : n.id + L"|" + p)); } }, nullptr, 0, nullptr)); }
-    SetEvent(N.wake);
-}
-static void Newest() { P.newer = CfgGet(L"nueva", L""); if (Newer(P.newer) && CfgGet(L"luego", L"") != P.newer) P.notice = 3; Repaint(); }      // «Ahora no» vale para esa versión; en Ajustes sigue estando
-static void LookNews() { if (P.news == 1) return; P.news = 1; Repaint(); CloseHandle(CreateThread(nullptr, 0, [](void*) -> DWORD { PostMessageW(P.wnd, WMA_NET, NET_NEWS, LookNew(false)); return 0; }, nullptr, 0, nullptr)); }
-static void LoadShop() {
-    if (P.shopState == 1) return; bool ask = !P.shopState; P.shopState = 1; N.asked.clear(); CloseHandle(CreateThread(nullptr, 0, [](void*) -> DWORD { auto i = new Index; i->ok = GalleryIndex(i->all, i->newer); auto n = new Index{i->all, L"", true}; PostMessageW(P.wnd, WMA_NET, NET_INDEX, (LPARAM)i); GalleryCounts(n->all); PostMessageW(P.wnd, WMA_NET, NET_COUNTS, (LPARAM)n); return 0; }, nullptr, 0, nullptr));
-    if (ask) CloseHandle(CreateThread(nullptr, 0, [](void*) -> DWORD { PostMessageW(P.wnd, WMA_NET, NET_OWNER, GalleryOwner()); return 0; }, nullptr, 0, nullptr));
-}
-static std::vector<std::wstring> Mine() { std::vector<std::wstring> v; for (auto& i : P.items) if ((i.id.rfind(L"video:", 0) == 0 || IsPicture(i.id) || IsCreation(i.id)) && CfgIn(L"autores", i.id).empty()) { if (IsCreation(i.id)) { Creation c; if (!ReadCreation(CreationPath(i.id.substr(7)), c) || c.layers[0].style() == 5) continue; } v.push_back(i.id); } return v; }
-static void Share(const std::wstring& id) {
-    if (P.share.empty()) P.mine = Mine(); if (std::find(P.mine.begin(), P.mine.end(), id) == P.mine.end()) { Say(Tr(L"Las creaciones con un vídeo de fondo todavía no se pueden compartir.", L"Creations with a video background can't be shared yet.")); return; }
-    P.share = id; P.page = PAGE_GALLERY; P.scroll = 0; P.field[L"#titulo"] = TitleOf(id); if (P.field[L"#autor"].empty()) P.field[L"#autor"] = CfgGet(L"firma", L""); P.giveMine = false; P.giveSound = false; if (!P.shopState) LoadShop(); Repaint();
-}
-static std::wstring GivenTags() { std::wstring r; for (int k = 0; k < (int)std::size(kTags); k++) if (P.giveTag >> k & 1) r += (r.empty() ? L"" : L",") + std::wstring(kTags[k][0]); return r.empty() ? kTags[std::size(kTags) - 1][0] : r; }
-static void Publish() {
-    EndEdit(true); auto t = P.field[L"#titulo"], a = P.field[L"#autor"]; if (t.empty() || a.empty()) { Say(Tr(L"Falta el título o el nombre del autor.", L"The title or the author name is missing.")); return; }
-    if (!P.giveMine) { Say(Tr(L"Marca la casilla: solo se comparte lo que es tuyo o tienes permiso para compartir.", L"Tick the box: only share what is yours or you are allowed to share.")); return; } 
-    if (P.owner && MessageBoxW(P.wnd, (Tr(L"«", L"\"") + t + Tr(L"» quedará a la vista de cualquiera en internet, con el autor «", L"\" will be visible to anyone on the internet, with the author \"") + a + Tr(L"».\n\n¿Publicarlo?", L"\".\n\nPublish it?")).c_str(), Tr(L"Compartir en la galería", L"Share in the gallery"), MB_YESNO | MB_ICONQUESTION) != IDYES) return;
-    CfgSet(L"firma", a); auto s = std::make_shared<Sent>(Sent{{P.share, t, a, GivenTags(), kLicenses[P.giveLicense], P.giveSound}, L"", L"", false}); auto k = new Task; k->name = t; k->step = STEP_CLEAN;
-    if (!P.owner) {      // quien no es el dueño lo propone: la copia limpia queda lista y la página de GitHub se abre con todo escrito
-        k->work = [s](Task* t) { s->id = GalleryPack(s->u, Report, t, t->stop, s->error); };
-        k->done = [s](Task*) { if (s->id.empty()) { Say(s->error); return; } P.share.clear(); Go(GalleryAsk(s->u)); Go(L"/select,\"" + s->id + L"\""); Say(Tr(L"Casi está: arrastra el archivo de la carpeta a la página que se ha abierto y envíala.", L"Almost there: drag the file from the folder onto the page that opened and submit it.")); }; Enqueue(k); return;
-    }
-    k->work = [s](Task* t) { s->ok = GalleryPut(s->u, Report, t, t->stop, s->error); };
-    k->done = [s](Task*) { if (!s->ok) { Say(s->error); return; } P.share.clear(); Say(Tr(L"¡Publicado! En unos minutos lo verá todo el mundo.", L"Published! Everyone will see it in a few minutes.")); LoadShop(); }; Enqueue(k);
-}
-static void Withdraw(const Shared& g) {
-    if (MessageBoxW(P.wnd, (Tr(L"¿Retirar «", L"Remove \"") + g.title + Tr(L"» de la galería?\nQuien ya lo tenga lo conserva.", L"\" from the gallery?\nAnyone who already has it keeps it.")).c_str(), Tr(L"Retirar de la galería", L"Remove from the gallery"), MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
-    Say(Tr(L"Retirándolo…", L"Removing it…")); CloseHandle(CreateThread(nullptr, 0, [](void* p) -> DWORD { auto s = (Sent*)p; s->ok = GalleryDrop(s->id, s->error); PostMessageW(P.wnd, WMA_NET, NET_GONE, (LPARAM)s); return 0; }, new Sent{{}, g.id, L"", false}, 0, nullptr));
-}
-static void Arrived(int what, LPARAM lp) {
-    if (what == NET_INDEX) { auto i = (Index*)lp; P.shopState = i->ok ? 2 : 3; P.shop = std::move(i->all); delete i; }
-    else if (what == NET_NEWS) { P.news = lp ? 3 : 2; Newest(); }
-    else if (what == NET_COUNTS) { auto i = (Index*)lp; for (auto& g : P.shop) for (auto& n : i->all) if (n.id == g.id) g.used = n.used; delete i; }
-    else if (what == NET_OWNER) P.owner = lp != 0;
-    else if (what == NET_FOUND) { auto f = (std::pair<std::vector<Found>, int>*)lp; P.found = std::move(f->first); P.other = f->second; P.looked = true; for (auto it = P.pics.begin(); it != P.pics.end();) it = it->first.rfind(L"otro:", 0) == 0 ? P.pics.erase(it) : std::next(it); MarkFound(); for (auto& x : P.found) x.take = !x.have && !x.scene; delete f; }
-    else if (what == NET_THUMB) { auto s = (std::wstring*)lp; auto c = s->find(L'|'); N.asked.erase(std::remove(N.asked.begin(), N.asked.end(), s->substr(0, c)), N.asked.end()); if (c != s->npos && Target()) { Com<IWICBitmapDecoder> d; P.wic->CreateDecoderFromFilename(s->c_str() + c + 1, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, d.put()); Decode(d, P.pics[s->substr(0, c)]); } delete s; }
-    else { auto s = (Sent*)lp; if (!s->ok) Say(s->error); else { Say(Tr(L"Retirado.", L"Removed.")); P.shop.erase(std::remove_if(P.shop.begin(), P.shop.end(), [&](auto& g) { return g.id == s->id; }), P.shop.end()); } delete s; }
-    Repaint();
-}
-static void Get(const Shared& g, bool quiet = false) {
-    if (P.busy && P.busy->key == g.id) return; for (auto t : P.queue) if (t->key == g.id) return;
-    auto id = CfgIn(L"galeria", g.id); if (!id.empty() && std::any_of(P.items.begin(), P.items.end(), [&](auto& i) { return i.id == id; })) { Use(id); Say(Tr(L"Puesto.", L"In use.")); return; }
-    auto j = std::make_shared<Job>(); j->src = g.title; j->from = g; j->quiet = quiet; Import(j);
-}
-static std::wstring Weight(ULONGLONG b) { wchar_t t[32]; swprintf_s(t, b < 1048576 ? L"%.0f KB" : L"%.0f MB", b < 1048576 ? std::ceil(b / 1024.) : b / 1048576.); return t; }
-static void ShareForm(float l, float r, float y) {
-    float cw = (r - l) * .40f; D2D1_RECT_F b{l, y, r, y + 524}; Box(b); float x = l + 24; D2D1_RECT_F img{x, y + 24, x + cw - 24, y + 24 + (cw - 24) * 9 / 16}; Fill(img, 12, C(0xFFFFFF, .05f)); Picture(ThumbOf(P.share), img, img, 12); float yy = img.bottom + 14;
-    auto& all = P.mine; if (all.size() > 1) for (int k = 0; k < 2; k++) { float bw = (img.right - img.left - 10) / 2; Button(k ? L"\xE76C" : L"\xE76B", k ? Tr(L"Siguiente", L"Next") : Tr(L"Anterior", L"Previous"), {x + k * (bw + 10), yy, x + k * (bw + 10) + bw, yy + 38}, false, [k] { auto& all = P.mine; auto i = std::find(all.begin(), all.end(), P.share) - all.begin(); auto id = all[size_t(i + (k ? 1 : (int)all.size() - 1)) % all.size()]; EndEdit(true); Share(id); }); }
-    Text(Tr(L"Se sube una copia nueva y limpia: sin ubicación, sin el nombre de tu archivo y sin ningún dato tuyo ni de tu equipo. Solo se verá lo que escribas aquí.", L"A fresh, clean copy is uploaded: no location, no file name and nothing about you or your PC. Only what you type here will be seen."), P.wrap, {x, yy + 52, img.right, yy + 140}, C(kDim));
-    x = img.right + 28; float w = r - 24 - x; yy = y + 22; auto label = [&](const wchar_t* t) { Text(t, P.body, {x, yy, x + w, yy + 22}, C(kLabel)); yy += 25; };
-    float half = (w - 14) / 2; Text(Tr(L"Autor", L"Author"), P.body, {x + half + 14, yy, x + w, yy + 22}, C(kLabel)); label(Tr(L"Título", L"Title")); Field(L"#titulo", Tr(L"Ponle un nombre", L"Give it a name"), nullptr, {x, yy, x + half, yy + 38}); Field(L"#autor", Tr(L"Tu nombre o apodo", L"Your name or nickname"), nullptr, {x + half + 14, yy, x + w, yy + 38}); yy += 52;
-    label(Tr(L"Categorías, hasta tres", L"Categories, up to three"));
-    { float q = x; for (int k = 0; k < (int)std::size(kTags); k++) { auto t = Tr(kTags[k][0], kTags[k][1]); float tw = Width(t, P.body) + 24; if (q + tw > x + w) { q = x; yy += 37; } D2D1_RECT_F c{q, yy, q + tw, yy + 31}; bool is = P.giveTag >> k & 1; int i = AddHit(c, [k] { int n = 0; for (int b = 0; b < (int)std::size(kTags); b++) n += P.giveTag >> b & 1; if (!(P.giveTag >> k & 1) && n >= 3) { Say(Tr(L"Tres como mucho: quita alguna antes.", L"Three at most: remove one first.")); return; } P.giveTag ^= 1 << k; }); float on = To(L"da" + std::to_wstring(k), is ? 1.f : 0.f); Fill(c, 15.5f, C(0xFFFFFF, P.hot == i ? .12f : .065f)); FillAcc(c, 15.5f, on); Text(t, P.body, {q, yy + 5, q + tw, yy + 29}, Mix(0xC3CADE, kOn, on), CENTER); FocusRing(i, c, 15.5f); q += tw + 7; } yy += 44; }
-    label(Tr(L"Qué pueden hacer los demás con él", L"What others may do with it")); Segments(x, yy, w, 34, {Tr(L"Usarlo citándote", L"Use, crediting you"), Tr(L"Citándote, sin vender", L"Credit, non-commercial"), Tr(L"Lo que quieran", L"Anything")}, P.giveLicense, [](int k) { P.giveLicense = k; }); yy += 50;
-    auto tick = [&](const wchar_t* key, const wchar_t* text, bool on, void (*flip)()) { D2D1_RECT_F c{x - 6, yy, x + w + 6, yy + 40}; int i = AddHit(c, flip); if (P.hot == i) Fill(c, 9, C(0xFFFFFF, .05f)); Text(text, P.body, {x, yy + 10, x + w - 56, yy + 32}, C(kText)); Toggle(key, on, x + w, yy + 20); FocusRing(i, c, 9); yy += 42; };
-    if (P.share.rfind(L"video:", 0) == 0) tick(L"consonido", Tr(L"Incluir su sonido", L"Include its sound"), P.giveSound, [] { P.giveSound = !P.giveSound; }); tick(L"esmio", Tr(L"Es mío o tengo permiso para compartirlo", L"It is mine or I am allowed to share it"), P.giveMine, [] { P.giveMine = !P.giveMine; }); yy += 8;
-    Button(L"\xE711", Tr(L"Cancelar", L"Cancel"), {x, yy, x + 130, yy + 42}, false, [] { EndEdit(true); P.share.clear(); }); Button(L"\xE72D", P.owner ? Tr(L"Publicar", L"Publish") : Tr(L"Proponer", L"Suggest"), {x + w - 190, yy, x + w, yy + 42}, true, Publish);
-}
-// Las ideas de Light Creator, listas para poner: vienen dentro del programa, así que la galería tiene algo bueno también sin internet.
-static int Ideas(); static std::wstring IdeaName(int k); static std::shared_ptr<const Creation> IdeaDoc(int k); static void PutIdea(int k);
-static float House(float l, float r, float y) {      // devuelve dónde acaba
-    std::vector<int> V; for (int k = 0; k < Ideas(); k++) if (Match(IdeaName(k), P.field[L"#galeria"])) V.push_back(k); if (V.empty()) return y;
-    Text(Tr(L"De la casa", L"House collection"), P.head, {l, y, r, y + 26}, C(kText)); Text(Tr(L"Ya vienen con el programa: un clic y puestos. Después puedes cambiarlos en Light Creator.", L"They come with the app: one click and they're on. You can change them later in Light Creator."), P.body, {l, y + 26, r, y + 48}, C(kDim)); y += 60;
-    float gap = 15; int cols = std::max(1, int((r - l + gap) / (222 + gap))); float cw = (r - l - gap * (cols - 1)) / cols, ch = cw * 9 / 16 + 24; for (int n = 0; n < (int)V.size(); n++) { int k = V[n]; float x = l + n % cols * (cw + gap), q = y + n / cols * (ch + 14); Tile({x, q, x + cw, q + ch}, L"idea" + std::to_wstring(k), IdeaName(k), [k] { return IdeaDoc(k); }, [k] { PutIdea(k); }); }
-    return y + (int(V.size()) + cols - 1) / cols * (ch + 14);
-}
-static void Gallery(float slide) {
-    float l = kNav + kPad, r = P.w - kPad, top = kTop + 78, bottom = P.h - 14; if (!P.shopState) LoadShop();
-    Header(l, Tr(L"Galería", L"Gallery"), P.share.empty() ? Tr(L"Fondos compartidos por la gente, y los de la casa", L"Wallpapers shared by people, and the house collection") : Tr(L"Comparte uno de tus fondos con todo el mundo", L"Share one of your wallpapers with everyone"), r - 310);
-    if (P.busy) Progress(r);
-    else if (P.share.empty()) { if (P.shopState > 1) { Mini(L"\xE72C", L"recarga", {r - 250, kTop + 12, r - 212, kTop + 50}, true, LoadShop); Button(L"\xE72D", Tr(L"Compartir uno", L"Share one"), {r - 200, kTop + 12, r, kTop + 50}, true, [] { auto all = Mine(); if (all.empty()) Say(Tr(L"Añade antes un vídeo o una imagen tuya, o crea un fondo en «Crear».", L"Add one of your videos or pictures first, or make a wallpaper in Create.")); else Share(std::find(all.begin(), all.end(), P.current) != all.end() ? P.current : all[0]); }); } }
-    if (!P.share.empty()) { P.maxScroll = std::max(0.f, 532 - (bottom - top)); P.scroll = std::clamp(P.scroll, 0.f, P.maxScroll); P.clipTop = top - 6; P.clipBottom = bottom; P.rt->PushAxisAlignedClip({l - 10, top - 6, r + 10, bottom}, D2D1_ANTIALIAS_MODE_ALIASED); size_t n = P.hits.size(); ShareForm(l, r, top - To(L"desplaza", P.scroll) + slide); for (; n < P.hits.size(); n++) P.hits[n].scrolls = true; P.rt->PopAxisAlignedClip(); return; }
-    if (P.shop.empty() || P.shopState == 3) {      // sin la lista de internet: se dice por qué, y debajo lo que ya se tiene
-        bool bad = P.shopState == 3, wait = P.shopState == 1; float sc = To(L"desplaza", P.scroll), y = top - sc + slide; P.clipTop = top - 6; P.clipBottom = bottom; P.rt->PushAxisAlignedClip({l - 10, top - 6, r + 10, bottom}, D2D1_ANTIALIAS_MODE_ALIASED); D2D1_RECT_F b{l, y, r, y + 64}; Box(b); Text(wait ? L"\xE895" : bad ? L"\xEB55" : L"\xE8F1", P.icon, {l + 18, y + 21, l + 44, y + 46}, C(kLabel), CENTER);
-        Text(wait ? Tr(L"Cargando la galería…", L"Loading the gallery…") : bad ? Tr(L"No se puede abrir la galería", L"The gallery cannot be opened") : Tr(L"Todavía no hay fondos", L"No wallpapers yet"), P.mid, {l + 58, y + 11, r - 170, y + 34}, C(kText)); Text(wait ? Tr(L"Un momento.", L"One moment.") : bad ? Tr(L"Comprueba tu conexión a internet.", L"Check your internet connection.") : Tr(L"Los que se compartan aparecerán aquí.", L"The ones that get shared will show up here."), P.body, {l + 58, y + 33, r - 170, y + 56}, C(kDim));
-        if (bad) Button(L"\xE72C", Tr(L"Reintentar", L"Try again"), {r - 158, y + 12, r - 14, y + 52}, false, LoadShop, true); y = House(l, r, y + 86); P.rt->PopAxisAlignedClip(); P.maxScroll = std::max(0.f, y + sc - slide - bottom + 8); P.scroll = std::clamp(P.scroll, 0.f, P.maxScroll); return;
-    }
-    std::vector<std::wstring> names{Tr(L"Todos", L"All")}; std::vector<int> has; for (int k = 0; k < (int)std::size(kTags); k++) if (std::any_of(P.shop.begin(), P.shop.end(), [k](auto& g) { return Tagged(g, k); })) { has.push_back(k); names.push_back(Tr(kTags[k][0], kTags[k][1])); }
-    P.tag = std::min(P.tag, (int)has.size());
-    MoreChips(l, top - 4, r - 506, names, P.tag, L"cat", [](int k) { P.tag = k; P.scroll = 0; });
-    static const wchar_t* const sifts[] = {Tr(L"Solo vídeos", L"Videos only"), Tr(L"Solo imágenes", L"Pictures only"), Tr(L"Solo creaciones", L"Creations only"), Tr(L"En 4K", L"In 4K"), Tr(L"Con sonido", L"With sound"), Tr(L"Que no tengo", L"That I don't have")};
-    { int n = 0; for (int k = 0; k < 6; k++) n += P.sift >> k & 1; D2D1_RECT_F b{r - 492, top - 5, r - 376, top + 29}; int i = AddHit(b, [b] { P.menu.clear(); for (int k = 0; k < 6; k++) P.menu.push_back({P.sift >> k & 1 ? L"\xE73E" : L"", sifts[k], [k] { P.sift ^= 1 << k; if (k < 3 && P.sift >> k & 1) P.sift &= ~7 | 1 << k; P.scroll = 0; }}); if (P.sift) P.menu.push_back({L"\xE711", Tr(L"Quitar filtros", L"Clear filters"), [] { P.sift = 0; }}); ShowMenu(); P.menuAt = {b.left, b.bottom + 4}; }); if (n) Fill(b, 9, C(kAcc, .30f)); else Fill(b, 9, C(0xFFFFFF, P.hot == i ? .11f : .07f)); Text(L"\xE71C", P.iconS, {b.left + 10, b.top + 11, b.left + 30, b.bottom}, C(kLabel), CENTER); Text(Tr(L"Filtros", L"Filters") + (n ? L" (" + std::to_wstring(n) + L")" : std::wstring()), P.body, {b.left + 34, b.top + 7, b.right - 4, b.bottom}, C(kText)); FocusRing(i, b, 9); }
-    Field(L"#galeria", Tr(L"Buscar", L"Search"), L"\xE721", {r - 190, top - 5, r, top + 29});
-    static const wchar_t* const sorts[] = {Tr(L"Recientes", L"Newest"), Tr(L"Más descargados", L"Most downloaded"), Tr(L"Más ligeros", L"Lightest")};
-    { D2D1_RECT_F b{r - 366, top - 5, r - 200, top + 29}; int i = AddHit(b, [b] { P.menu.clear(); for (int k = 0; k < 3; k++) P.menu.push_back({P.sort == k ? L"\xE73E" : L"", sorts[k], [k] { P.sort = k; P.scroll = 0; }}); ShowMenu(); P.menuAt = {b.left, b.bottom + 4}; }); Fill(b, 9, C(0xFFFFFF, P.hot == i ? .11f : .07f)); Text(sorts[P.sort], P.body, {b.left + 12, b.top + 7, b.right - 26, b.bottom}, C(kText)); Text(L"\xE70D", P.iconS, {b.right - 26, b.top + 11, b.right - 8, b.bottom}, C(kLabel), CENTER); FocusRing(i, b, 9); }
-    top += 44; auto kindName = [](const Shared& g) { return g.kind == L"video" ? Tr(L"Vídeo", L"Video") : g.kind == L"creado" ? Tr(L"Creación animada", L"Animated creation") : Tr(L"Imagen", L"Picture"); };
-    std::vector<int> V; for (int k = 0; k < (int)P.shop.size(); k++) { auto& g = P.shop[k]; if (((P.sift & 1) && g.kind != L"video") || ((P.sift & 2) && g.kind != L"imagen") || ((P.sift & 4) && g.kind != L"creado") || ((P.sift & 8) && g.h < 2160 && g.w < 3840) || ((P.sift & 16) && !g.soundBytes) || ((P.sift & 32) && !CfgIn(L"galeria", g.id).empty())) continue; if ((!P.tag || Tagged(g, has[P.tag - 1])) && Match(g.title + L" " + g.author + L" " + g.tag + L" " + kindName(g), P.field[L"#galeria"])) V.push_back(k); }
-    if (P.sort == 1) std::stable_sort(V.begin(), V.end(), [](int a, int b) { return P.shop[a].used > P.shop[b].used; }); if (P.sort == 2) std::stable_sort(V.begin(), V.end(), [](int a, int b) { return P.shop[a].bytes < P.shop[b].bytes; });
-    auto pick = std::find_if(P.shop.begin(), P.shop.end(), [](auto& g) { return g.id == P.pick; }); float R = r; if (pick != P.shop.end()) R = r - std::clamp((r - l) * .32f, 250.f, 330.f) - 16;      // con uno elegido, su ficha ocupa la derecha
-    auto have = [](const Shared& g) { auto id = CfgIn(L"galeria", g.id); return !id.empty() && std::any_of(P.items.begin(), P.items.end(), [&](auto& i) { return i.id == id; }); };
-    auto doing = [](const Shared& g) -> std::wstring { if (P.busy && P.busy->key == g.id) return P.progress > 0 ? std::to_wstring(P.progress) + L" %" : Tr(L"Descargando…", L"Downloading…"); for (auto t : P.queue) if (t->key == g.id) return Tr(L"En cola", L"Queued"); return L""; };
-    auto facts = [](const Shared& g) { return g.author + L" · " + (g.kind == L"creado" ? Tr(L"Creación · ", L"Creation · ") : g.h >= 2160 ? L"4K · " : g.h >= 1080 ? L"HD · " : L"") + (g.kind == L"video" ? std::to_wstring(g.seconds) + L" s · " : std::wstring()) + Weight(g.bytes + g.soundBytes) + (g.soundBytes ? L" · ♪" : L"") + (g.used > 0 ? L" · ↓ " + std::to_wstring(g.used) : L""); };
-    auto more = [](const Shared& g) { P.menu.clear(); P.menu.push_back({L"\xE896", Tr(L"Poner este fondo", L"Set this wallpaper"), [g] { Get(g); }}); P.menu.push_back({L"\xE77B", Tr(L"Más de ", L"More by ") + g.author, [g] { P.field[L"#galeria"] = g.author; P.tag = 0; P.scroll = 0; }}); P.menu.push_back({L"\xE7BA", Tr(L"Avisar de un problema", L"Report a problem"), [g] { ShellExecuteW(P.wnd, L"open", GalleryPage((L"/issues/new?title=" + g.id).c_str()).c_str(), nullptr, nullptr, SW_SHOW); }}); if (P.owner) P.menu.push_back({L"\xE74D", Tr(L"Retirar de la galería", L"Remove from the gallery"), [g] { Withdraw(g); }}); ShowMenu(); };
-    float gap = 15; int cols = std::max(1, int((R - l + gap) / (222 + gap))); float cw = (R - l - gap * (cols - 1)) / cols, ch = cw * 9 / 16, step = ch + 70; int n = (int)V.size(); bool house = !P.tag && !(P.sift & ~4); static float tall = 0; P.maxScroll = std::max(0.f, (n + cols - 1) / cols * step + (house ? tall : 0) - (bottom - top) + 8); P.scroll = std::clamp(P.scroll, 0.f, P.maxScroll); float sc = To(L"desplaza", P.scroll); P.clipTop = top - 6; P.clipBottom = bottom;
-    P.rt->PushAxisAlignedClip({l - 10, top - 6, R + 10, bottom}, D2D1_ANTIALIAS_MODE_ALIASED); if (house) { float y = top + (n + cols - 1) / cols * step - sc + slide + (n ? 10 : 0); tall = House(l, R, y) - y + 14; } if (!n && (!house || tall < 20)) Text(P.sift || P.tag ? Tr(L"Nada con esos filtros.", L"Nothing matches those filters.") : Tr(L"Nada con ese nombre.", L"Nothing by that name."), P.body, {l, top + 40, R, top + 64}, C(kDim), CENTER);
-    for (int k = 0; k < n; k++) {
-        auto g = P.shop[V[k]]; float x = l + (k % cols) * (cw + gap), y = top + (k / cols) * step - sc + slide; if (y > bottom || y + step < top) { if ((y > bottom + 900 || y + step < top - 900) && g.id != P.pick) P.pics.erase(g.id); continue; } D2D1_RECT_F c{x, y, x + cw, y + ch + 57}, img{x + 3, y + 3, x + cw - 3, y + ch}; bool mine = have(g), sel = g.id == P.pick; auto busy = doing(g);
-        int i = AddHit(c, [g] { P.pick = P.pick == g.id ? L"" : g.id; }, true, [g, more] { more(g); }); std::wstring act = !busy.empty() ? busy : mine ? Tr(L"Poner", L"Use") : Tr(L"Descargar", L"Download"); float bw = Width(act, P.mid) + 50; D2D1_RECT_F q{(x * 2 + cw - bw) / 2, y + ch / 2 - 18, (x * 2 + cw + bw) / 2, y + ch / 2 + 20}; int go = AddHit(q, [g] { Get(g); }, true);
-        float hot = To(L"g" + g.id, P.hot == i || P.hot == go ? 1.f : 0.f), show = busy.empty() ? hot : 1.f; Fill(c, 14, sel ? C(kPicked, .6f) : C(0xFFFFFF, .05f * hot)); Fill(img, 12, C(0xFFFFFF, .05f)); auto p = P.pics.find(g.id); if (p == P.pics.end()) Thumbs(g); else if (p->second) Picture(p->second, img, img, 12); Stroke({img.left + .5f, img.top + .5f, img.right - .5f, img.bottom - .5f}, 12, sel ? C(kGlow) : C(0xFFFFFF, .10f + .22f * hot), sel ? 2.f : 1.f);
-        if (show > .02f) { Fill(img, 12, C(kInk, .45f * show)); if (busy.empty()) FillAcc(q, 10, show); else Fill(q, 10, C(0x202A4A, .95f)); if (P.hot == go) Fill(q, 10, C(0xFFFFFF, .12f)); Text(mine ? L"\xE73E" : L"\xE896", P.iconS, {q.left + 12, q.top + 12, q.left + 32, q.bottom}, C(0xFFFFFF, show), CENTER); Text(act, P.mid, {q.left + 38, q.top + 9, q.right, q.bottom}, C(0xFFFFFF, show)); }
-        if (P.busy && P.busy->key == g.id && P.progress > 0) { D2D1_RECT_F b{img.left + 12, img.bottom - 14, img.right - 12, img.bottom - 9}; Fill(b, 2.5f, C(0xFFFFFF, .2f)); FillAcc({b.left, b.top, b.left + (b.right - b.left) * P.progress / 100.f, b.bottom}, 2.5f); }
-        if (mine && show < .98f) { D2D1_RECT_F d{img.right - 34, img.top + 8, img.right - 8, img.top + 34}; FillAcc(d, 13, 1 - show); Text(L"\xE73E", P.iconS, {d.left, d.top + 6, d.right, d.bottom}, C(0xFFFFFF, 1 - show), CENTER); }
-        Text(g.title, P.mid, {x + 8, y + ch + 7, x + cw - 6, y + ch + 28}, C(kText)); Text(facts(g), P.small_, {x + 8, y + ch + 29, x + cw - 6, y + ch + 48}, C(kDim)); FocusRing(i, c, 14);
-    }
-    P.rt->PopAxisAlignedClip(); if (R == r) return;
-    auto g = *pick; bool mine = have(g); auto busy = doing(g); D2D1_RECT_F s{R + 16, top - 3, r, bottom}; Box(s); float x = s.left + 16, w = s.right - s.left - 32, y = s.top + 16; D2D1_RECT_F img{x, y, x + w, y + w * 9 / 16}; Fill(img, 10, C(0xFFFFFF, .05f)); if (auto p = P.pics.find(g.id); p == P.pics.end()) Thumbs(g); else if (p->second) Picture(p->second, img, img, 10); Mini(L"\xE711", L"cierraficha", {img.right - 36, img.top + 6, img.right - 6, img.top + 36}, true, [] { P.pick.clear(); }); y = img.bottom + 14;
-    Text(g.title, P.head, {x, y, x + w, y + 26}, C(kText)); Text(Tr(L"De ", L"By ") + g.author, P.body, {x, y + 26, x + w, y + 48}, C(kLabel)); y += 60; auto line = [&](const wchar_t* a, const std::wstring& b) { if (y + 24 > s.bottom - 160) return; Text(a, P.body, {x, y, x + w * .42f, y + 22}, C(kDim)); Text(b, P.body, {x + w * .42f, y, x + w, y + 22}, C(kText), RIGHT); y += 25; };
-    line(Tr(L"Tipo", L"Type"), kindName(g)); if (g.kind == L"video") line(Tr(L"Duración", L"Length"), std::to_wstring(g.seconds) + L" s" + (g.soundBytes ? Tr(L", con sonido", L", with sound") : L"")); if (g.kind != L"creado") line(Tr(L"Tamaño", L"Size"), std::to_wstring(g.w) + L" × " + std::to_wstring(g.h)); line(Tr(L"Pesa", L"Weight"), Weight(g.bytes + g.soundBytes)); if (g.used >= 0) line(Tr(L"Descargas", L"Downloads"), std::to_wstring(g.used)); line(Tr(L"Categorías", L"Categories"), TagsOf(g)); line(Tr(L"Publicado", L"Published"), g.date); line(Tr(L"Licencia", L"Licence"), g.license);
-    y = s.bottom - 148; Button(mine ? L"\xE73E" : L"\xE896", !busy.empty() ? busy : mine ? Tr(L"Poner de fondo", L"Set as wallpaper") : Tr(L"Descargar y poner", L"Download and set"), {x, y, x + w, y + 42}, busy.empty(), [g] { Get(g); }); y += 50;
-    if (!mine) Button(L"\xE8B7", Tr(L"Solo descargar", L"Download only"), {x, y, x + w, y + 38}, false, [g] { Get(g, true); }); else if (g.kind == L"creado") Button(L"\xE70F", Tr(L"Abrir en el editor", L"Open in the editor"), {x, y, x + w, y + 38}, false, [g] { EditWith(CfgIn(L"galeria", g.id)); }); else Button(L"\xE790", Tr(L"Crear a partir de él", L"Create from it"), {x, y, x + w, y + 38}, false, [g] { EditWith(CfgIn(L"galeria", g.id)); }); y += 46; Button(L"\xE712", Tr(L"Más opciones", L"More options"), {x, y, x + w, y + 38}, false, [g, more, x, y] { more(g); P.menuAt = {x, y - 150}; });
-}
+#include "galeria.h"
 
 // ---------- Traer fondos de otros programas ----------
 static void LookAround() { P.looked = false; CloseHandle(CreateThread(nullptr, 0, [](void*) -> DWORD { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); auto r = new std::pair<std::vector<Found>, int>; r->first = FindOthers(r->second); PostMessageW(P.wnd, WMA_NET, NET_FOUND, (LPARAM)r); return 0; }, nullptr, 0, nullptr)); }
@@ -1101,8 +999,13 @@ static void MakeShortcut() {
     Say(ok ? Tr(L"Listo: tienes el acceso directo en el escritorio.", L"Done: the shortcut is on your desktop.") : Tr(L"No se pudo crear el acceso directo.", L"The shortcut could not be created."));
 }
 static void Restore() {
-    if (MessageBoxW(P.wnd, Tr(L"Se pondrá tu fondo de siempre, dejará de abrirse con el PC y el programa se cerrará.\nTus fondos añadidos se conservan.", L"Your usual wallpaper comes back, the app stops starting with the PC and closes.\nThe wallpapers you added are kept."), Tr(L"Volver a mi fondo y salir", L"Restore my wallpaper and quit"), MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+    if (Prompt(Tr(L"Volver a mi fondo y salir", L"Restore my wallpaper and quit"), Tr(L"Se pondrá tu fondo de siempre, dejará de abrirse con el PC y el programa se cerrará.\nTus fondos añadidos se conservan.", L"Your usual wallpaper comes back, the app stops starting with the PC and closes.\nThe wallpapers you added are kept."), {Tr(L"Volver y salir", L"Restore and quit"), Tr(L"Cancelar", L"Cancel")})) return;
     CfgSet(L"pantallas", L"0"); for (auto k : {L"rotar", L"rotar_inicio", L"horario"}) CfgSet(k, L"0"); if (HANDLE h = Apply(L"original")) { WaitForSingleObject(h, 8000); CloseHandle(h); } SetAutostart(false); SetContextMenu(false); if (HWND h = Host()) PostMessageW(h, WM_CLOSE, 0, 0); else DestroyWindow(P.wnd);
+}
+static void Hints() {
+    Prompt(Tr(L"Teclas útiles", L"Handy keys"), Tr(
+        L"Ctrl + K\tBuscar o pedir cualquier cosa\nF1\tGuías paso a paso\nCtrl + 1 … 7\tIr a una página (Ctrl + Tab, a la siguiente)\nAlt + ←\tVolver a la página anterior; también el botón lateral del ratón\nEsc\tCerrar lo que esté abierto y volver a Inicio\n\nCtrl + V\tAñadir el vídeo, la imagen o el enlace que hayas copiado\nCtrl + F\tBuscar entre tus fondos\nF2\tCambiar el nombre del fondo señalado\nSupr\tQuitar el fondo señalado\nCtrl + clic\tElegir varios fondos a la vez (Ctrl + A, todos)\nCtrl + Z\tDeshacer, en Personalizar\nCtrl + más, menos\tAgrandar o achicar letras y botones (Ctrl + 0, como estaban)\n\nWin + Alt + P, N, B\tPausar, siguiente y anterior desde cualquier programa. Se activa en Ajustes, Windows",
+        L"Ctrl + K\tFind or ask for anything\nF1\tStep-by-step guides\nCtrl + 1 … 7\tGo to a page (Ctrl + Tab, the next one)\nAlt + ←\tBack to the previous page; the mouse side button works too\nEsc\tClose whatever is open and go back Home\n\nCtrl + V\tAdd the video, picture or link you have copied\nCtrl + F\tSearch your wallpapers\nF2\tRename the wallpaper under the mouse\nDel\tRemove the wallpaper under the mouse\nCtrl + click\tSelect several wallpapers (Ctrl + A, all of them)\nCtrl + Z\tUndo, in Customise\nCtrl + plus, minus\tMake text and buttons bigger or smaller (Ctrl + 0, back to normal)\n\nWin + Alt + P, N, B\tPause, next and previous from any program. Turn it on in Settings, Windows"), {Tr(L"Entendido", L"Got it")});
 }
 static void About(float slide) {
     float l = kNav + kPad, r = P.w - kPad, top = kTop + 72; P.maxScroll = std::max(0.f, 662 - P.h); P.scroll = std::clamp(P.scroll, 0.f, P.maxScroll); float y = kTop + 78 + slide - To(L"desplaza", P.scroll); P.clipTop = top; P.clipBottom = P.h; Header(l, APP_NAME, Tr(L"Versión " APP_VERSION L" · Fondos animados que no se notan", L"Version " APP_VERSION L" · Animated wallpapers you never feel"));
@@ -1122,7 +1025,7 @@ static void About(float slide) {
     Button(L"\xE7A7", Tr(L"Volver a mi fondo y salir", L"Restore mine and quit"), {l + 2 * (bw + gap), y, l + 3 * bw + 2 * gap, y + 42}, false, Restore, true);
     if (Installed()) Button(L"\xE74D", Tr(L"Desinstalar", L"Uninstall"), {l + 3 * (bw + gap), y, l + 4 * bw + 3 * gap, y + 42}, false, [] { if (HANDLE h = Launch(L"--desinstalar")) { AllowSetForegroundWindow(GetProcessId(h)); CloseHandle(h); } }, true); else if (CanInstall()) Button(L"\xE896", Tr(L"Instalar en este PC", L"Install on this PC"), {l + 3 * (bw + gap), y, l + 4 * bw + 3 * gap, y + 42}, false, [] { P.page = PAGE_SETUP; P.anim[L"pagina"] = 0; }, true);
     y += 42 + gap; Button(L"\xE74E", Tr(L"Hacer una copia", L"Make a copy"), {l, y, l + bw, y + 42}, false, Backup, true); Button(L"\xE896", Tr(L"Recuperar una copia", L"Bring back a copy"), {l + bw + gap, y, l + 2 * bw + gap, y + 42}, false, Recover, true);
-    Button(L"\xEBE8", Tr(L"Avisar de un fallo", L"Report a problem"), {l + 2 * (bw + gap), y, l + 3 * bw + 2 * gap, y + 42}, false, ReportBug, true); P.rt->PopAxisAlignedClip();
+    Button(L"\xEBE8", Tr(L"Avisar de un fallo", L"Report a problem"), {l + 2 * (bw + gap), y, l + 3 * bw + 2 * gap, y + 42}, false, ReportBug, true); Button(L"\xE765", Tr(L"Teclas útiles", L"Handy keys"), {l + 3 * (bw + gap), y, l + 4 * bw + 3 * gap, y + 42}, false, Hints, true); P.rt->PopAxisAlignedClip();
     if (!P.news) LookNews();      // al abrir esta página se mira si hay versión nueva
     if (Newer(P.newer)) Button(L"\xE896", Tr(L"Actualizar a la ", L"Update to ") + P.newer, {r - 220, kTop + 12, r, kTop + 50}, true, Update); else if (P.news == 2) Text(Tr(L"Tienes la última versión", L"You have the latest version"), P.body, {r - 260, kTop + 20, r, kTop + 44}, C(kGreen), RIGHT);
 }
@@ -1175,23 +1078,24 @@ static void Welcome(float slide) {
 }
 #include "guia.h"
 #include "buscador.h"
+#include "paseo.h"
 static void Rail() {      // navegación: un foco cae desde el borde sobre la página en la que estás
     static const struct { const wchar_t *es, *en; } nav[] = {{L"Inicio", L"Home"}, {L"Crear", L"Create"}, {L"Galería", L"Gallery"}, {L"Personalizar", L"Customise"}, {L"Pantallas", L"Screens"}, {L"Ajustes", L"Settings"}, {L"Acerca de", L"About"}}; float xs[7], ws[7], x = kPad + 50; for (int k = 0; k < 7; k++) { xs[k] = x; ws[k] = Width(Tr(nav[k].es, nav[k].en), P.mid); x += ws[k] + 32; }
     float sel = To(L"seccion", float(P.page > PAGE_ABOUT ? PAGE_HOME : P.page)); int a = std::clamp(int(sel), 0, 6), b0 = std::min(a + 1, 6); float f = sel - a, sx = xs[a] + (xs[b0] - xs[a]) * f, sw = ws[a] + (ws[b0] - ws[a]) * f; Halo({sx + sw / 2, -4}, 34 + sw * .9f, 62, kAcc, .60f); FillAcc({sx, 0, sx + sw, 3}, 1.5f); Logo(kPad + 14, 30, 30, false);
-    for (int k = 0; k < 7; k++) { D2D1_RECT_F b{xs[k] - 15, 8, xs[k] + ws[k] + 15, 50}; int i = AddHit(b, [k] { if (P.page == k) { P.scroll = 0; return; } EndEdit(true); Keep_(); P.share.clear(); P.chosen.clear(); P.page = k; P.scroll = 0; P.anim[L"desplaza"] = 0; P.anim[L"pagina"] = 0; }); float hot = To(L"nav" + std::to_wstring(k), P.hot == i ? 1.f : 0.f), on = std::max(0.f, 1 - std::abs(sel - k)); Fill({b.left, 12, b.right, 48}, 10, C(0xFFFFFF, .07f * hot * (1 - on))); Text(Tr(nav[k].es, nav[k].en), P.mid, {b.left, 20, b.right, 46}, Mix(0xBDC2D1, 0xFFFFFF, std::max(on, hot)), CENTER); FocusRing(i, b, 10); }
+    for (int k = 0; k < 7; k++) { D2D1_RECT_F b{xs[k] - 15, 8, xs[k] + ws[k] + 15, 50}; int i = AddHit(b, [k] { if (P.page != k) { GoPage(k); return; } P.scroll = 0; if (k == PAGE_GALLERY) ToShop(); }); float hot = To(L"nav" + std::to_wstring(k), P.hot == i ? 1.f : 0.f), on = std::max(0.f, 1 - std::abs(sel - k)); Fill({b.left, 12, b.right, 48}, 10, C(0xFFFFFF, .07f * hot * (1 - on))); Text(Tr(nav[k].es, nav[k].en), P.mid, {b.left, 20, b.right, 46}, Mix(0xBDC2D1, 0xFFFFFF, std::max(on, hot)), CENTER); FocusRing(i, b, 10); }
     SeekDoor(xs[6] + ws[6] + 24);
 }
 static int StudioBeat();
 static void Compose() {      // toda la ventana, de atrás adelante
     CodeDrawn(true); Ringed = false; P.told.clear(); P.hits.clear(); P.rt->SetTransform(D2D1::Matrix3x2F::Identity()); auto sz = P.rt->GetSize(); P.w = sz.width; P.h = sz.height; P.rt->Clear(C(kInk));
-    int hot0 = P.hot, focus0 = P.focus; bool veil = !P.menu.empty() || K_.on || Bk.on; if (veil) P.hot = P.focus = -1;      // con el menú abierto, lo de detrás no reacciona
+    int hot0 = P.hot, focus0 = P.focus; bool veil = !P.menu.empty() || K_.on || Bk.on || Ak.on; P.barX = P.w - 9; if (veil) P.hot = P.focus = -1;      // con el menú abierto, lo de detrás no reacciona
     if (P.creator) Studio();
     else {
         Mist(); float in = To(L"pagina", 1), slide = (1 - in) * 22; int page = P.page; static int last = PAGE_HOME, way = 1; if (page != last) { way = page > last ? 1 : -1; last = page; } bool glide = in < .99f && P.motion && !Lively() && page < PAGE_STUDIO; if (glide) P.rt->SetTransform(D2D1::Matrix3x2F::Translation((1 - in) * 54 * way, 0));      // entra por el lado al que se va
-        if (page == PAGE_HOME) Home(slide); else if (page == PAGE_CREATE) Create(slide); else if (page == PAGE_GALLERY) Gallery(slide); else if (page == PAGE_EFFECTS) Personal(slide); else if (page == PAGE_SCREENS) ScreensPage(slide); else if (page == PAGE_SETTINGS) Settings(slide); else if (page == PAGE_BRING) Bring(slide); else if (page == PAGE_SETUP) Welcome(slide); else About(slide);
-        if (glide) P.rt->SetTransform(D2D1::Matrix3x2F::Identity()); if (in < .99f) Fill({kNav, 0, P.w, P.h}, 0, C(kInk, (1 - in) * .85f)); if (page != PAGE_SETUP) { Dusk dusk(page == PAGE_HOME && HeroEnd > kTop + 30); Rail(); }
+        P.maxScroll = 0; if (page == PAGE_HOME) Home(slide); else if (page == PAGE_CREATE) Create(slide); else if (page == PAGE_GALLERY) Gallery(slide); else if (page == PAGE_EFFECTS) Personal(slide); else if (page == PAGE_SCREENS) ScreensPage(slide); else if (page == PAGE_SETTINGS) Settings(slide); else if (page == PAGE_BRING) Bring(slide); else if (page == PAGE_SETUP) Welcome(slide); else About(slide);
+        if (glide) P.rt->SetTransform(D2D1::Matrix3x2F::Identity()); if (in < .99f) Fill({kNav, 0, P.w, P.h}, 0, C(kInk, (1 - in) * .85f)); if (page != PAGE_SETUP) { Scrollbar(); Dusk dusk(page == PAGE_HOME && HeroEnd > kTop + 30); Rail(); }
     }
-    Ripple(); if (float v = To(L"telon", 1.f); v < .99f) Fill({0, 0, P.w, P.h}, 0, C(kInk, (1 - v) * .75f)); if (!P.creator || E.phase >= 9) { Dusk dusk(P.page == PAGE_HOME && HeroEnd > kTop + 30); Frame_(); } Toast(GetTickCount64()); if (!P.creator) Drawer(); P.hot = hot0; P.focus = focus0; if (Bk.on) DrawSeek(); else if (!veil && !P.drawer) DrawGuide(); if (K_.on) DrawPick(); if (!P.menu.empty()) DrawMenu(); else if (!K_.on && !Bk.on) DrawTip(); if (P.keys && !Ringed && P.focus >= 0 && P.focus < (int)P.hits.size()) if (auto& q = P.hits[P.focus]; q.r.right - q.r.left < P.w * .9f && (!q.scrolls || (q.r.bottom > P.clipTop && q.r.top < P.clipBottom))) FocusRing(P.focus, q.r, 8); CodeDrawn(false); if (!P.ghost) Speak();
+    Ripple(); if (float v = To(L"telon", 1.f); v < .99f) Fill({0, 0, P.w, P.h}, 0, C(kInk, (1 - v) * .75f)); if (!P.creator || E.phase >= 9) { Dusk dusk(P.page == PAGE_HOME && HeroEnd > kTop + 30); Frame_(); } Toast(GetTickCount64()); if (!P.creator) Drawer(); P.hot = hot0; P.focus = focus0; if (Bk.on) DrawSeek(); else if (!veil && !P.drawer) DrawGuide(); if (K_.on) DrawPick(); if (Ak.on) DrawAsk(); else if (!P.menu.empty()) DrawMenu(); else if (!K_.on && !Bk.on) DrawTip(); if (P.keys && !Ringed && P.focus >= 0 && P.focus < (int)P.hits.size()) if (auto& q = P.hits[P.focus]; q.r.right - q.r.left < P.w * .9f && (!q.scrolls || (q.r.bottom > P.clipTop && q.r.top < P.clipBottom))) FocusRing(P.focus, q.r, 8); CodeDrawn(false); if (!P.ghost) Speak();
 }
 static void Doze(bool on);
 static void Send(const std::vector<RECT>& dirty, HRESULT hr) {
@@ -1199,25 +1103,31 @@ static void Send(const std::vector<RECT>& dirty, HRESULT hr) {
         P.gpu->CopyResource(P.copy, P.paper); D3D11_MAPPED_SUBRESOURCE m; D3D11_TEXTURE2D_DESC t; P.copy->GetDesc(&t); if (FAILED(P.gpu->Map(P.copy, 0, D3D11_MAP_READ, 0, &m))) return;
         BITMAPINFO b{{sizeof(BITMAPINFOHEADER), LONG(m.RowPitch / 4), -LONG(t.Height), 1, 32, BI_RGB}}; HDC dc = GetDC(P.wnd); SetDIBitsToDevice(dc, 0, 0, t.Width, t.Height, 0, 0, 0, t.Height, m.pData, &b, DIB_RGB_COLORS); ReleaseDC(P.wnd, dc); P.gpu->Unmap(P.copy, 0); return;
     }
-    if (SUCCEEDED(hr)) { DXGI_PRESENT_PARAMETERS pp{}; pp.DirtyRectsCount = (UINT)dirty.size(); pp.pDirtyRects = dirty.empty() ? nullptr : const_cast<RECT*>(dirty.data()); P.mt->Enter(); hr = P.swap->Present1(0, 0, &pp); P.mt->Leave(); P.covered = hr == DXGI_STATUS_OCCLUDED; }
+    if (SUCCEEDED(hr)) { DXGI_PRESENT_PARAMETERS pp{}; pp.DirtyRectsCount = (UINT)dirty.size(); pp.pDirtyRects = dirty.empty() ? nullptr : const_cast<RECT*>(dirty.data()); P.mt->Enter(); hr = P.swap->Present1(0, 0, &pp); P.mt->Leave(); P.covered = hr == DXGI_STATUS_OCCLUDED && !Elsewhere(); }
     if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) { DropTarget(); Repaint(); }
 }
 static int HitAt(float x, float y);
-static void Under() {      // al cambiar de página o desplazarse, lo de debajo del ratón es otra cosa aunque no se haya movido
-    static int page = -1; static float at = 0; float sc = P.anim[L"desplaza"]; if (page == P.page && at == sc) return; page = P.page; at = sc;
+static void Under() {      // al cambiar de página, desplazarse o aparecer algo, lo de debajo del ratón es otra cosa aunque no se haya movido
     if (P.keys || P.drag || P.pad || !P.menu.empty() || K_.on) return; if (int i = HitAt(P.at.x, P.at.y); i != P.hot) { P.hot = i; P.moving = true; }
 }
 static void Paint(const RECT*) {
-    if (IsIconic(P.wnd)) return; bool had = P.rt; ULONGLONG t0 = GetTickCount64(); if (!Target()) return; if (!had && Tracing()) Log(L"gráfica de la ventana lista en %d ms", int(GetTickCount64() - t0)); static int page = -1; if (page != P.page) { page = P.page; DropSamples(); } StageListen(!P.creator && P.page == PAGE_EFFECTS && Z.tab == 4); ULONGLONG now = GetTickCount64(); P.pace = 1 - std::exp(-float(std::min<ULONGLONG>(now - P.tick, 50)) / 60); P.tick = P.painted = now; P.moving = false; P.layered = false;
+    if (IsIconic(P.wnd)) return; bool had = P.rt; ULONGLONG t0 = GetTickCount64(); if (!Target()) return; if (!had && Tracing()) Log(L"gráfica de la ventana lista en %d ms", int(GetTickCount64() - t0)); static int page = -1; Tread(); if (page != P.page) { page = P.page; DropSamples(); } StageListen(!P.creator && P.page == PAGE_EFFECTS && Z.tab == 4); ULONGLONG now = GetTickCount64(); P.pace = 1 - std::exp(-float(std::min<ULONGLONG>(now - P.tick, 50)) / 60); P.tick = P.painted = now; P.moving = false; P.layered = false;
     if (Lit.at < 1) { Lit.at += float(P.pace) * .22f; UINT a = Blend(Lit.a, Lit.toA, P.pace * .5f), b = Blend(Lit.b, Lit.toB, P.pace * .5f); if (Lit.at >= 1) { a = Lit.toA; b = Lit.toB; } else P.moving = true; Dye(a, b); Shades(); } else if (!had) { Dye(Lit.toA, Lit.toB); Shades(); if (Pale) Edge_(); }
     for (auto& [k, q] : P.live) { q.drawn = q.solid = false; q.box = {}; } P.beats.clear(); P.slow = false; LARGE_INTEGER q0, q1, q2, q3, qf; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0); P.rt->BeginDraw(); Compose(); QueryPerformanceCounter(&q1); Under(); HRESULT hr = P.rt->EndDraw(); QueryPerformanceCounter(&q2); Send({}, hr); QueryPerformanceCounter(&q3); P.cost[0] += (q1.QuadPart - q0.QuadPart) * 1e3 / qf.QuadPart; P.cost[1] += (q2.QuadPart - q1.QuadPart) * 1e3 / qf.QuadPart; P.cost[2] += (q3.QuadPart - q2.QuadPart) * 1e3 / qf.QuadPart; P.cost[3]++; if (Tracing() && !had) Log(L"  componer %.0f, pintar %.0f, enviar %.0f ms", (q1.QuadPart - q0.QuadPart) * 1e3 / qf.QuadPart, (q2.QuadPart - q1.QuadPart) * 1e3 / qf.QuadPart, (q3.QuadPart - q2.QuadPart) * 1e3 / qf.QuadPart); Curtain(); Samples(); for (auto& [k, q] : P.live) if (!q.drawn && k != L"muestra") { q.bmp.reset(); q.gen = -1; }
     P.still = !P.moving; for (auto& [k, q] : P.live) if (q.drawn && !q.solid) P.still = false;
     if (P.moving && !P.covered) SetTimer(P.wnd, 2, 12, nullptr); else KillTimer(P.wnd, 2);
 }
+// El ratón y las teclas también van detrás de los avisos de imagen nueva: con una gráfica lenta no llegaban nunca. Se atienden aquí, en su orden.
+static bool Hands() {
+    MSG m; for (int n = 0; n < 12 && PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE | PM_QS_INPUT); n++) {
+        TranslateMessage(&m); DispatchMessageW(&m); if (!IsWindow(P.wnd)) return false; while (PeekMessageW(&m, nullptr, WM_CHAR, WM_DEADCHAR, PM_REMOVE)) DispatchMessageW(&m);      // la letra, antes que la tecla siguiente
+    }
+    return IsWindow(P.wnd);
+}
 // Ha llegado una imagen nueva. Si lo demás está quieto, la interfaz ya pintada se guarda una vez y luego basta poner la imagen y esa capa encima.
 static void Frame() {
     // Windows deja para el final los repintados y los relojes. Con una gráfica lenta siempre hay otra imagen esperando y no les tocaría nunca: la ventana parecería colgada.
-    if (MSG m; PeekMessageW(&m, P.wnd, WM_TIMER, WM_TIMER, PM_REMOVE)) { DispatchMessageW(&m); if (!IsWindow(P.wnd)) return; } if (GetUpdateRect(P.wnd, nullptr, FALSE)) { StageHeed(); UpdateWindow(P.wnd); return; }
+    if (MSG m; PeekMessageW(&m, P.wnd, WM_TIMER, WM_TIMER, PM_REMOVE)) { DispatchMessageW(&m); if (!IsWindow(P.wnd)) return; } if (!Hands()) return; if (GetUpdateRect(P.wnd, nullptr, FALSE)) { StageHeed(); UpdateWindow(P.wnd); return; }
     StageHeed(); if (P.moving || P.asleep || !P.rt || IsIconic(P.wnd)) return; Samples(); if (!P.still || (P.slow && GetTickCount64() - P.painted > 110)) { Repaint(); return; }
     if (P.beats.empty() && std::none_of(P.live.begin(), P.live.end(), [](auto& q) { return q.second.solid; })) return;
     if (!P.layered) {
@@ -1247,6 +1157,8 @@ static int HitAt(float x, float y) {
 }
 static void Activate(int i) { if (i >= 0 && i < (int)P.hits.size()) { Guided(P.hits[i].r); auto f = P.hits[i].act; f(); Known.clear(); Repaint(); } }
 
+static std::wstring Pointed() { if (P.keys && P.focus >= 0 && P.focus < (int)P.hits.size()) return P.hits[P.focus].id; return P.over; }      // el fondo sobre el que se está, con el teclado o con el ratón
+
 static int FrameHit(LRESULT ht) { return ht == HTCLOSE ? 1 : ht == HTMAXBUTTON ? 2 : ht == HTMINBUTTON ? 3 : 0; }
 static LRESULT CALLBACK PanelProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     float x = GET_X_LPARAM(lp) / P.dpi, y = GET_Y_LPARAM(lp) / P.dpi;
@@ -1262,7 +1174,7 @@ static LRESULT CALLBACK PanelProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         if (!IsZoomed(w)) { bool L = p.x < b, R = p.x >= r.right - b, T = p.y < b, B = p.y >= r.bottom - b;
             if (T) return L ? HTTOPLEFT : R ? HTTOPRIGHT : HTTOP; if (B) return L ? HTBOTTOMLEFT : R ? HTBOTTOMRIGHT : HTBOTTOM; if (L) return HTLEFT; if (R) return HTRIGHT; }
         { float hx = p.x / P.dpi, hy = p.y / P.dpi; if (hy >= (P.creator ? kBar : 56.f)) return HTCLIENT; return HitAt(hx, hy) >= 0 ? HTCLIENT : HTCAPTION; } }
-    case WM_NCMOUSEMOVE: { int k = FrameHit(wp); if (k != P.frameHot || P.hot >= 0) { P.frameHot = k; P.hot = -1; Repaint(); } TRACKMOUSEEVENT t{sizeof t, TME_LEAVE | TME_NONCLIENT, w}; TrackMouseEvent(&t); if (k) return 0; break; }
+    case WM_NCMOUSEMOVE: { int k = FrameHit(wp); P.at = {-1, -1}; if (k != P.frameHot || P.hot >= 0) { P.frameHot = k; P.hot = -1; Repaint(); } TRACKMOUSEEVENT t{sizeof t, TME_LEAVE | TME_NONCLIENT, w}; TrackMouseEvent(&t); if (k) return 0; break; }
     case WM_NCMOUSELEAVE: if (P.frameHot) { P.frameHot = 0; Repaint(); } break;
     case WM_NCLBUTTONDOWN: if (FrameHit(wp)) return 0; break;
     case WM_NCLBUTTONUP: switch (FrameHit(wp)) { case 1: PostMessageW(w, WM_CLOSE, 0, 0); return 0; case 2: ShowWindow(w, IsZoomed(w) ? SW_RESTORE : SW_MAXIMIZE); return 0; case 3: ShowWindow(w, SW_MINIMIZE); return 0; } break;
@@ -1281,55 +1193,58 @@ static LRESULT CALLBACK PanelProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WMA_LIBRARY: Stir(); Refresh(); Tc.clear(); Repaint(); return 0;
     case WM_GETMINMAXINFO: { if (P.creator && E.phase < 9) { ((MINMAXINFO*)lp)->ptMinTrackSize = {200, 120}; return 0; } RECT wa; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0); auto i = (MINMAXINFO*)lp; i->ptMinTrackSize = {std::min(LONG(1000 * P.dpi), wa.right - wa.left), std::min(LONG(640 * P.dpi), wa.bottom - wa.top)}; return 0; }
     case WM_DPICHANGED: {
-        P.dpi = LOWORD(wp) / 96.f; DropTarget(); auto r = (RECT*)lp;
+        P.dpi = Sized(LOWORD(wp)); DropTarget(); auto r = (RECT*)lp;
         SetWindowPos(w, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); return 0; }
     case WM_MOUSEMOVE: {
         if (!P.tracking) { TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, w}; TrackMouseEvent(&t); P.tracking = true; }
-        if (P.pad) { auto f = P.pad; f(1, x, y); Repaint(); return 0; }
+        if (P.pad) { auto f = P.pad; f(1, x, y); Repaint(); return 0; } if (P.writing) { TextDrag(x); return 0; } if (bool n = OnBar(x, y); n != Sb.near_) { Sb.near_ = n; Repaint(); }
         if (P.drag) { auto f = P.drag; f(std::clamp((x - P.dragBox.left - 8) / (P.dragBox.right - P.dragBox.left - 16), 0.f, 1.f)); Repaint(); return 0; }
         P.at = {x, y}; int i = HitAt(x, y); if (i != P.hot || P.keys || P.frameHot) { P.hot = i; P.keys = false; P.frameHot = 0; Repaint(); }
-        SetCursor(LoadCursorW(nullptr, i < 0 ? IDC_ARROW : Cx.seen && !memcmp(&P.hits[i].r, &Cx.r, sizeof Cx.r) ? IDC_IBEAM : IDC_HAND)); return 0; }
+        SetCursor(LoadCursorW(nullptr, i < 0 ? IDC_ARROW : !P.hits[i].write.empty() || (Cx.seen && !memcmp(&P.hits[i].r, &Cx.r, sizeof Cx.r)) ? IDC_IBEAM : IDC_HAND)); return 0; }
     case WM_SETCURSOR: if (LOWORD(lp) == HTCLIENT) return TRUE; break;
-    case WM_MOUSELEAVE: P.tracking = false; P.hot = -1; P.at = {-1, -1}; Repaint(); return 0;
-    case WM_LBUTTONDOWN: { CodeFlush(); if (CodeActive() && !(x >= Cx.r.left && x <= Cx.r.right && y >= Cx.r.top && y <= Cx.r.bottom)) CodeBlur(); P.press = true; P.down = {x, y}; SetCapture(w); Repaint(); int i = HitAt(x, y); if (i >= 0) Splash(P.hits[i], x, y); if (i >= 0 && P.hits[i].pad && P.menu.empty()) { EndEdit(true); auto f = P.hits[i].pad; P.pad = f; f(0, x, y); Repaint(); return 0; } if (i >= 0 && P.hits[i].drag) { EndEdit(true); Mark(nullptr); P.drag = P.hits[i].drag; P.dragBox = P.hits[i].r; PanelProc(w, WM_MOUSEMOVE, wp, lp); } return 0; }
-    case WM_CAPTURECHANGED: if ((HWND)lp == w) return 0; P.drag = nullptr; P.pad = nullptr; if (std::exchange(P.press, false)) Repaint(); return 0;
-    case WM_LBUTTONUP: { bool had = std::exchange(P.press, false); Repaint(); if (P.pad) { auto f = P.pad; P.pad = nullptr; ReleaseCapture(); f(2, x, y); Repaint(); return 0; } if (P.drag) { P.drag = nullptr; ReleaseCapture(); return 0; } if (!had) return 0; ReleaseCapture(); P.mouse = {x, y}; int i = HitAt(x, y); if (i >= 0) { auto& q = P.hits[i].r; if (P.down.x < q.left || P.down.x >= q.right || P.down.y < q.top || P.down.y >= q.bottom) return 0; /* soltar en otro sitio es arrepentirse */ } auto was = P.edit; P.inBox = false; Activate(i); if (!was.empty() && P.edit == was && !P.inBox) EndEdit(true); return 0; }
-    case WM_CHAR: if (P.edit.empty()) CodeChar(wchar_t(wp)); else if (wp >= 32) Insert(std::wstring(1, wchar_t(wp))); return 0;
+    case WM_MOUSELEAVE: if (Elsewhere()) return 0; P.tracking = Sb.near_ = false; P.hot = -1; P.at = {-1, -1}; Repaint(); return 0;
+    case WM_LBUTTONDOWN: { CodeFlush(); if (CodeActive() && !(x >= Cx.r.left && x <= Cx.r.right && y >= Cx.r.top && y <= Cx.r.bottom)) CodeBlur(); P.press = true; P.down = {x, y}; SetCapture(w); Repaint(); if (OnBar(x, y)) { EndEdit(true); P.pad = DragBar; DragBar(0, x, y); return 0; } int i = HitAt(x, y); if (i >= 0 && !P.hits[i].write.empty() && P.menu.empty()) { TextPress(P.hits[i], x); return 0; } if (i >= 0) Splash(P.hits[i], x, y); if (i >= 0 && P.hits[i].pad && P.menu.empty()) { EndEdit(true); auto f = P.hits[i].pad; P.pad = f; f(0, x, y); Repaint(); return 0; } if (i >= 0 && P.hits[i].drag) { EndEdit(true); Mark(nullptr); P.drag = P.hits[i].drag; P.dragBox = P.hits[i].r; PanelProc(w, WM_MOUSEMOVE, wp, lp); } return 0; }
+    case WM_CAPTURECHANGED: if ((HWND)lp == w) return 0; P.drag = nullptr; P.pad = nullptr; P.writing = Sb.held = false; if (std::exchange(P.press, false)) Repaint(); return 0;
+    case WM_LBUTTONUP: { bool had = std::exchange(P.press, false); P.writing = false; Repaint(); if (P.pad) { auto f = P.pad; P.pad = nullptr; ReleaseCapture(); f(2, x, y); Repaint(); return 0; } if (P.drag) { P.drag = nullptr; ReleaseCapture(); return 0; } if (!had) return 0; ReleaseCapture(); P.mouse = {x, y}; int i = HitAt(x, y); if (i >= 0) { auto& q = P.hits[i].r; if (P.down.x < q.left || P.down.x >= q.right || P.down.y < q.top || P.down.y >= q.bottom) return 0; /* soltar en otro sitio es arrepentirse */ } auto was = P.edit; P.inBox = false; Activate(i); if (!was.empty() && P.edit == was && !P.inBox) EndEdit(true); return 0; }
+    case WM_CHAR: if (Ak.on || !P.menu.empty()) return 0; if (P.edit.empty()) CodeChar(wchar_t(wp)); else if (wp >= 32 && wp != 127) Insert(std::wstring(1, wchar_t(wp))); return 0;
     case WM_KILLFOCUS: EndEdit(true); break;
     case WM_COPYDATA: { auto c = (COPYDATASTRUCT*)lp; if (P.creator && c->dwData == 2 && c->cbData >= 4) { std::wstring s((wchar_t*)c->lpData, c->cbData / 2 - 1); if (E.phase < 9) E.arg = s; else if (MayLose()) { if (s == L"nuevo") StartSheet(); else Start(s); } Repaint(); return TRUE; } if (c->dwData != 1 || c->cbData < 4) return 0; std::wstring s((wchar_t*)c->lpData, c->cbData / 2 - 1); if (IsIconic(w)) ShowWindow(w, SW_RESTORE); P.page = PAGE_HOME; Outside = true; Add(s); Outside = false; Repaint(); return TRUE; }
     case WM_DISPLAYCHANGE: { size_t had = P.mons.size(); Detect(); Sync(); if (P.mons.size() > had) Say(Tr(L"Pantalla nueva detectada: ya tiene fondo. Ajústala en «Pantallas».", L"New screen detected and ready. Adjust it in Screens.")); Repaint(); return 0; }
     case WM_RBUTTONUP: { P.mouse = {x, y}; P.keys = false; if (!P.menu.empty()) { P.menu.clear(); Repaint(); return 0; } int i = HitAt(x, y); if (i >= 0 && P.hits[i].alt) { auto f = P.hits[i].alt; f(); } return 0; }
-    case WM_MOUSEWHEEL: { POINT q{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(w, &q); float qx = q.x / P.dpi, qy = q.y / P.dpi; int by = GET_WHEEL_DELTA_WPARAM(wp); if (K_.on || SeekWheel(by)) return 0; if (P.menu.empty() && CodeWheel(by, qx, qy)) return 0; if (P.menu.empty() && (P.creator ? StudioWheel(by, qx, qy) : P.page == PAGE_EFFECTS && PersonalWheel(by, qx, qy))) return 0; } if (!P.menu.empty()) P.menu.clear(); P.scroll = std::clamp(P.scroll - GET_WHEEL_DELTA_WPARAM(wp) * .8f, 0.f, P.maxScroll); Repaint(); return 0;
-    case WM_SYSKEYDOWN: if (wp == VK_F10 && GetKeyState(VK_SHIFT) < 0 && P.menu.empty() && P.keys && P.focus >= 0 && P.focus < (int)P.hits.size() && P.hits[P.focus].alt) { auto f = P.hits[P.focus].alt; f(); return 0; } break;      // como la tecla de menú
+    case WM_MOUSEWHEEL: { POINT q{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(w, &q); float qx = q.x / P.dpi, qy = q.y / P.dpi; int by = GET_WHEEL_DELTA_WPARAM(wp); if (Ak.on || K_.on || SeekWheel(by)) return 0; if (P.menu.empty() && CodeWheel(by, qx, qy)) return 0; if (P.menu.empty() && (P.creator ? StudioWheel(by, qx, qy) : P.page == PAGE_EFFECTS && PersonalWheel(by, qx, qy))) return 0; } if (!P.creator && GetKeyState(VK_CONTROL) < 0) { GrowBy(GET_WHEEL_DELTA_WPARAM(wp)); return 0; } if (!P.menu.empty()) P.menu.clear(); P.scroll = std::clamp(P.scroll - GET_WHEEL_DELTA_WPARAM(wp) * .8f, 0.f, P.maxScroll); Repaint(); return 0;
+    case WM_XBUTTONUP: if (!Ak.on && !K_.on && P.menu.empty()) Turn(GET_XBUTTON_WPARAM(wp) == XBUTTON2); return TRUE;      // los botones laterales del ratón, como en un navegador
+    case WM_SYSKEYDOWN: if (Ak.on) break; if ((wp == VK_LEFT || wp == VK_RIGHT) && P.menu.empty() && Turn(wp == VK_RIGHT)) return 0; if (wp == VK_F10 && GetKeyState(VK_SHIFT) < 0 && P.menu.empty() && P.keys && P.focus >= 0 && P.focus < (int)P.hits.size() && P.hits[P.focus].alt) { auto f = P.hits[P.focus].alt; f(); return 0; } break;      // como la tecla de menú
     case WM_KEYDOWN: {
-        if (SeekKey(wp)) return 0;
-        if (!P.edit.empty()) { if (P.creator && P.edit == L"#orden" && wp == VK_RETURN && Sheet && E.keyProp >= 0) { for (auto& h : P.hits) if (h.r.top > 170 && h.r.left > P.w / 2 - 300) { auto f = h.act; f(); Repaint(); return 0; } } if (P.creator && Sheet && wp == VK_ESCAPE) { CloseSheet(); return 0; } EditKey(wp); return 0; }
+        if (AskKey(wp) || SeekKey(wp)) return 0;
+        if (!P.edit.empty() && P.menu.empty()) { if (P.creator && P.edit == L"#orden" && wp == VK_RETURN && Sheet && E.keyProp >= 0) { for (auto& h : P.hits) if (h.r.top > 170 && h.r.left > P.w / 2 - 300) { auto f = h.act; f(); Repaint(); return 0; } } if (P.creator && Sheet && wp == VK_ESCAPE) { CloseSheet(); return 0; } EditKey(wp); return 0; }
         if (CodeActive() && P.menu.empty() && !K_.on) { if (CodeKey(wp)) return 0; CodeFlush(); }
         if (wp == VK_ESCAPE && K_.on) { ClosePick(); return 0; } if (P.creator && P.menu.empty() && StudioKey(wp)) return 0; if (!P.creator && P.page == PAGE_EFFECTS && Z.tab != 4 && (wp == 'Z' || wp == 'Y') && GetKeyState(VK_CONTROL) < 0) { Undo_(wp == 'Y' || GetKeyState(VK_SHIFT) < 0); return 0; } if (wp == VK_ESCAPE && P.drawer) { P.drawer = false; Repaint(); return 0; }
-        if (wp == 'V' && GetKeyState(VK_CONTROL) < 0) { if (OpenClipboard(w)) { HANDLE d = GetClipboardData(CF_HDROP); if (d) AddDrop((HDROP)d); CloseClipboard(); if (!d) PasteLink(); } return 0; }
+        if (wp == 'V' && GetKeyState(VK_CONTROL) < 0) { if (OpenClipboard(w)) { HANDLE d = GetClipboardData(CF_HDROP); if (d) AddDrop((HDROP)d); CloseClipboard(); if (!d && !PastePicture()) PasteLink(); } return 0; }
+        if (P.menu.empty() && !P.drawer && PageKey(wp)) return 0;
         if ((wp == VK_LEFT || wp == VK_RIGHT) && P.keys && P.focus >= 0 && P.focus < (int)P.hits.size() && P.hits[P.focus].drag) { auto f = P.hits[P.focus].drag; f(std::clamp(P.hits[P.focus].at + (wp == VK_LEFT ? -.05f : .05f), 0.f, 1.f)); Repaint(); return 0; }
         if (!P.creator && P.page == PAGE_HOME && P.menu.empty() && !P.drawer) {
-            if (wp == 'A' && GetKeyState(VK_CONTROL) < 0) { ChooseAll(); return 0; } if (wp == 'F' && GetKeyState(VK_CONTROL) < 0) { StartField(L"#buscar"); return 0; }
-            if (!P.chosen.empty() && wp == VK_ESCAPE) { P.chosen.clear(); Repaint(); return 0; } if (!P.chosen.empty() && wp == VK_DELETE) { Remove(P.chosen); return 0; }
+            if (wp == 'A' && GetKeyState(VK_CONTROL) < 0) { ChooseAll(); return 0; }
+            if (!P.chosen.empty() && wp == VK_ESCAPE) { P.chosen.clear(); Repaint(); return 0; } if (wp == VK_DELETE) { auto id = Pointed(); if (!P.chosen.empty()) Remove(P.chosen); else if (!id.empty()) Remove({id}); return 0; }
+            if (wp == VK_ESCAPE && !P.field[L"#buscar"].empty()) { P.field[L"#buscar"].clear(); Edited(); Repaint(); return 0; }
         }
         int n = (int)P.hits.size(); if (!n) return 0;
         if (wp == VK_ESCAPE && !P.menu.empty()) { P.menu.clear(); Repaint(); }
-        else if (wp == VK_F2 && !P.creator && P.page == PAGE_HOME) { auto id = !P.over.empty() ? P.over : P.chosen.size() == 1 ? P.chosen[0] : std::wstring(); if (!id.empty() && id != L"original") StartEdit(id); }
+        else if (wp == VK_F2 && !P.creator && P.page == PAGE_HOME) { auto id = Pointed(); if (id.empty() && P.chosen.size() == 1) id = P.chosen[0]; if (!id.empty() && id != L"original") StartEdit(id); }
         else if ((wp == VK_UP || wp == VK_DOWN) && P.keys && P.focus >= 0 && P.focus < n && P.menu.empty()) {      // al de arriba o al de abajo de verdad, no al siguiente de la lista
             auto a = P.hits[P.focus].r; float cx = (a.left + a.right) / 2, cy = (a.top + a.bottom) / 2, best = 1e9f; int to = -1; for (int i = 0; i < n; i++) { auto& q = P.hits[i].r; float dx = std::max({0.f, q.left - cx, cx - q.right}), dy = ((q.top + q.bottom) / 2 - cy) * (wp == VK_DOWN ? 1 : -1); if (dy < 6 || q.right - q.left > P.w * .9f) continue; if (float d = dy + dx * 2; d < best) { best = d; to = i; } }
             if (to >= 0) { P.focus = to; auto& h = P.hits[to]; if (h.scrolls) { if (h.r.bottom > P.clipBottom) P.scroll += h.r.bottom - P.clipBottom + 12; if (h.r.top < P.clipTop) P.scroll -= P.clipTop + 10 - h.r.top; } Repaint(); }
         }
-        else if (wp == VK_ESCAPE && !P.creator) PostMessageW(w, WM_CLOSE, 0, 0);
+        else if (wp == VK_ESCAPE && !P.creator) { if (P.page == PAGE_GALLERY && StepBack()) return 0; if (P.page == PAGE_SETUP) PostMessageW(w, WM_CLOSE, 0, 0); else if (P.page != PAGE_HOME) GoPage(PAGE_HOME); }      // vuelve a la portada; cerrar, solo con la X o Alt+F4: pulsarla de más no debe llevarse la ventana
         else if (wp == VK_TAB || wp == VK_RIGHT || wp == VK_DOWN || wp == VK_LEFT || wp == VK_UP) {
             bool back = wp == VK_LEFT || wp == VK_UP || (wp == VK_TAB && GetKeyState(VK_SHIFT) < 0);
             P.keys = true; P.focus = (P.focus + (back ? -1 : 1) + n) % n;
             auto& h = P.hits[P.focus]; if (h.scrolls) { if (h.r.bottom > P.clipBottom) P.scroll += h.r.bottom - P.clipBottom + 12; if (h.r.top < P.clipTop) P.scroll -= P.clipTop + 10 - h.r.top; }
             Repaint();
         } else if (wp == VK_RETURN || wp == VK_SPACE) { if (P.keys) Activate(P.focus); if (MSG c; wp == VK_SPACE) PeekMessageW(&c, w, WM_CHAR, WM_CHAR, PM_REMOVE); }      // ese espacio no es texto para el cuadro que se acabe de abrir
-        else if ((wp == VK_DELETE || wp == VK_APPS) && P.menu.empty() && P.keys && P.focus >= 0 && P.focus < n && P.hits[P.focus].alt) { auto f = P.hits[P.focus].alt; f(); }
+        else if (wp == VK_APPS && P.menu.empty() && P.keys && P.focus >= 0 && P.focus < n && P.hits[P.focus].alt) { auto f = P.hits[P.focus].alt; f(); }
         return 0; }
     case WM_DROPFILES: {
-        AddDrop((HDROP)wp); DragFinish((HDROP)wp); return 0; }
+        if (!Ak.on) AddDrop((HDROP)wp); DragFinish((HDROP)wp); return 0; }
     case WMA_IMPORT:
         Reported((int)(LONG_PTR)wp, (Task*)lp); return 0;
     case WMA_NET: Arrived((int)wp, lp); return 0;
@@ -1363,9 +1278,9 @@ static LRESULT CALLBACK PanelProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         return 0; }
     case WM_SETTINGCHANGE: if (P.rt) Redye(); return 0;      // claro u oscuro, contraste alto o animaciones de Windows
     case WM_CLOSE: if (I_.busy) return 0;      // instalando: se cierra solo al acabar
-       
-        if (P.busy && MessageBoxW(w, Tr(L"Hay algo en marcha. ¿Pararlo y cerrar?", L"Something is still running. Stop it and close?"), APP_NAME, MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return 0;
-        if (!MayLose()) return 0;
+        if (Ak.on) { Answer(-1); return 0; }
+        if (P.busy && Prompt(Tr(L"Hay algo en marcha", L"Something is still running"), Doing() + Tr(L"\n\nSi cierras ahora se para y habrá que empezarlo de nuevo.", L"\n\nIf you close now it stops and you will have to start it again."), {Tr(L"Parar y cerrar", L"Stop and close"), Tr(L"Seguir", L"Keep going")})) return 0;
+        if (!MayGo() || !MayLose()) return 0;
         P.asleep = true; Leaving(w); { auto t0 = GetTickCount64(); DestroyWindow(w); if (Tracing()) Log(L"destruir %d ms", int(GetTickCount64() - t0)); } return 0;
     case WM_DESTROY: if (WINDOWPLACEMENT pl{sizeof pl}; !P.creator && !Trial() && P.page != PAGE_SETUP && GetWindowPlacement(w, &pl)) { auto& q = pl.rcNormalPosition; wchar_t t[80]; swprintf_s(t, L"%ld,%ld,%ld,%ld,%d", q.left, q.top, q.right - q.left, q.bottom - q.top, pl.showCmd == SW_SHOWMAXIMIZED || (pl.flags & WPF_RESTORETOMAXIMIZED)); CfgSet(L"ventana", t); }      // se abrirá donde se dejó
         Leaving(w); P.asleep = true; Keep_(); StageQuiet(true); if (Tracing()) { double n = std::max(1., P.cost[3]); Log(L"panel: %d repintados, %.1f ms de media, %.1f ms el peor; componer %.1f, pintar %.1f, enviar %.1f", P.paints, P.spent / std::max(1, P.paints), P.worst, P.cost[0] / n, P.cost[1] / n, P.cost[2] / n); } if (P.later || P.under) if (HANDLE a = Launch(P.later ? L"--aplicar" : L"--aplicar quieto")) CloseHandle(a);
@@ -1420,7 +1335,7 @@ int RunPanel(HINSTANCE hi, const std::wstring& add, bool setup) {
 
     WNDCLASSW wc{}; wc.lpfnWndProc = PanelProc; wc.hInstance = hi; wc.lpszClassName = PANEL_CLASS;
     wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1)); wc.hCursor = LoadCursorW(nullptr, IDC_ARROW); RegisterClassW(&wc);
-    P.dpi = GetDpiForSystem() / 96.f; RECT wa; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    P.dpi = Sized(GetDpiForSystem()); RECT wa; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     int W = std::min<int>(int(1280 * P.dpi), wa.right - wa.left), T = std::min<int>(int(800 * P.dpi), wa.bottom - wa.top);
     P.wnd = CreateWindowExW(WS_EX_ACCEPTFILES, PANEL_CLASS, APP_NAME, (WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN) & ~WS_SYSMENU, Aside() ? GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) - 2 : (wa.right + wa.left - W) / 2, (wa.bottom + wa.top - T) / 2, W, T, nullptr, nullptr, hi, nullptr);
     if (setup) { P.page = PAGE_SETUP; if ((I_.had = Exists(InstallDir() + L"LightWallpapers.exe"))) { I_.start = Autostart(); I_.icon = false; } }

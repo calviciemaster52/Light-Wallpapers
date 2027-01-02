@@ -418,9 +418,11 @@ std::vector<Found> FindOthers(int& other) {
 #include "escenas.h"
 
 // La huella de un archivo: su tamaño, su principio y su final. Sobra para saber si ya se añadió, y no hay que leerlo entero.
+// Menos los que van sin comprimir: dos imágenes distintas con los mismos bordes coincidirían en todo eso, y la segunda no habría manera de añadirla. Esos, enteros.
 static std::wstring Print(const std::wstring& src) {
     HANDLE f = CreateFileW(src.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); LARGE_INTEGER all{}; if (f == INVALID_HANDLE_VALUE) return L""; GetFileSizeEx(f, &all); ULONGLONG h = 14695981039346656037ull ^ ULONGLONG(all.QuadPart); std::vector<BYTE> b(256 << 10); DWORD n = 0;
-    for (int k = 0; k < 2; k++) { LARGE_INTEGER at{}; at.QuadPart = k ? std::max<LONGLONG>(0, all.QuadPart - LONGLONG(b.size())) : 0; if (SetFilePointerEx(f, at, nullptr, FILE_BEGIN) && ReadFile(f, b.data(), DWORD(b.size()), &n, nullptr)) for (DWORD i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull; } CloseHandle(f); if (!all.QuadPart) return L""; wchar_t t[20]; swprintf_s(t, L"%016llx", h); return t;
+    auto e = Lower(src.substr(std::min(src.size(), src.find_last_of(L'.')))); bool raw = e == L".bmp" || e == L".tif" || e == L".tiff" || e == L".dds"; while (raw && ReadFile(f, b.data(), DWORD(b.size()), &n, nullptr) && n) for (DWORD i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
+    for (int k = 0; k < 2 && !raw; k++) { LARGE_INTEGER at{}; at.QuadPart = k ? std::max<LONGLONG>(0, all.QuadPart - LONGLONG(b.size())) : 0; if (SetFilePointerEx(f, at, nullptr, FILE_BEGIN) && ReadFile(f, b.data(), DWORD(b.size()), &n, nullptr)) for (DWORD i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull; } CloseHandle(f); if (!all.QuadPart) return L""; wchar_t t[20]; swprintf_s(t, L"%016llx", h); return t;
 }
 static std::wstring ImportNew(const std::wstring& src, bool smooth, ProgressFn fn, void* ctx, HANDLE cancel, std::wstring& error, const std::wstring& title);
 std::wstring ImportFile(const std::wstring& src, bool smooth, ProgressFn fn, void* ctx, HANDLE cancel, std::wstring& error, const std::wstring& title) {
@@ -430,14 +432,18 @@ std::wstring ImportFile(const std::wstring& src, bool smooth, ProgressFn fn, voi
         if (art.empty()) { DropTemp(dir + L"x"); error = Stopped(cancel) ? Tr(L"Cancelado.", L"Cancelled.") : Tr(L"De esa escena no se puede sacar ninguna imagen: se dibuja entera dentro de Wallpaper Engine.", L"No picture can be taken from that scene: it is drawn entirely inside Wallpaper Engine."); return L""; }
         if (name.empty()) name = Field_(Small(src.substr(0, src.find_last_of(L'\\') + 1) + L"project.json"), "title").substr(0, 80);
     }
-    auto id = ImportNew(art.empty() ? src : art, smooth, fn, ctx, cancel, error, name); if (!art.empty()) DropTemp(art); if (!id.empty() && !mark.empty()) CfgPut(L"huellas", mark, id.c_str()); return id;
+    // De uno en uno en cada biblioteca, también entre procesos: dos archivos distintos que se llaman igual elegirían el mismo nombre libre, y el que fallase se llevaría el del otro.
+    auto lock = L"Local\\LightWallpapersImportar" + Lower(LibraryDir()); for (size_t i = 6; i < lock.size(); i++) if (lock[i] == L'\\') lock[i] = L'/'; HANDLE w[2] = {CreateMutexW(nullptr, FALSE, lock.c_str()), cancel};
+    bool stop = w[0] && WaitForMultipleObjects(cancel ? 2 : 1, w, FALSE, INFINITE) == WAIT_OBJECT_0 + 1; if (stop) error = Tr(L"Cancelado.", L"Cancelled.");
+    auto id = stop ? L"" : ImportNew(art.empty() ? src : art, smooth, fn, ctx, cancel, error, name); if (w[0]) { if (!stop) ReleaseMutex(w[0]); CloseHandle(w[0]); } if (!art.empty()) DropTemp(art); if (!id.empty() && !mark.empty()) CfgPut(L"huellas", mark, id.c_str()); return id;
 }
 static std::wstring ImportNew(const std::wstring& src, bool smooth, ProgressFn fn, void* ctx, HANDLE cancel, std::wstring& error, const std::wstring& title) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED); CreateDirectoryW(LibraryDir().c_str(), nullptr);
-    auto dot = src.find_last_of(L'.'); auto ext = Lower(dot == src.npos ? L"" : src.substr(dot)), name = FreeName(title.empty() ? src : title + L".x"), base = LibraryDir() + name, tmp = base + L".parcial"; auto dir = LibraryDir();
+    auto dot = src.find_last_of(L'.'); auto ext = Lower(dot == src.npos ? L"" : src.substr(dot)), name = FreeName(title.empty() ? src : title + L".x"), base = LibraryDir() + name, tmp = base + L".parcial"; auto dir = LibraryDir(); bool full = false;
     auto fail = [&](int code) -> std::wstring {
+        ULARGE_INTEGER left{}; if (GetDiskFreeSpaceExW(dir.c_str(), &left, nullptr, nullptr) && left.QuadPart < 2 << 20) full = true;      // se mira antes de borrar lo que quedó a medias
         for (auto& f : {tmp, base + L".jpg", base + L".m4a", base + L".mp4", base + L".ligero.mp4", base + ext}) DeleteFileW(f.c_str());
-        error = code == 99 ? Tr(L"Cancelado.", L"Cancelled.") : code == -1 ? L"FFMPEG" : Tr(L"Ese archivo no se puede leer. Puede estar dañado.", L"That file can't be read. It may be damaged."); return L"";
+        error = code == 99 ? Tr(L"Cancelado.", L"Cancelled.") : full ? Tr(L"No cabe en el disco donde se guardan tus fondos. Haz sitio y prueba otra vez.", L"It doesn't fit on the disk where your wallpapers are kept. Free up some space and try again.") : code == -1 ? L"FFMPEG" : Tr(L"Ese archivo no se puede leer. Puede estar dañado.", L"That file can't be read. It may be damaged."); return L"";
     };
     // El mismo archivo en el disco, sin copiarlo: inmediato y sin ocupar nada, aunque luego se borre el original. Si está en otro disco, se copia.
     auto cuts = EditLists(src);
@@ -445,8 +451,9 @@ static std::wstring ImportNew(const std::wstring& src, bool smooth, ProgressFn f
         auto at = GetFileAttributesW(src.c_str()); bool fixed = at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_READONLY);      // uno de solo lectura (de una tarjeta, de un disco) no se podría borrar luego de la biblioteca, y su enlace comparte la marca: se copia sin ella
         if (cuts.empty() && !fixed && CreateHardLinkW(to.c_str(), src.c_str(), nullptr)) return true;
         struct Cx { ProgressFn fn; void* ctx; HANDLE cancel; } cx{fn, ctx, cancel};
-        return CopyFileExW(src.c_str(), to.c_str(), [](LARGE_INTEGER all, LARGE_INTEGER got, LARGE_INTEGER, LARGE_INTEGER, DWORD, DWORD, HANDLE, HANDLE, LPVOID p) -> DWORD {
-            auto c = (Cx*)p; if (c->fn && all.QuadPart) c->fn(int(got.QuadPart * 90 / all.QuadPart), c->ctx); return Stopped(c->cancel) ? PROGRESS_CANCEL : PROGRESS_CONTINUE; }, &cx, nullptr, COPY_FILE_FAIL_IF_EXISTS) && (!(fixed || !cuts.empty()) || SetFileAttributesW(to.c_str(), FILE_ATTRIBUTE_NORMAL)) && (cuts.empty() || DropEdits(to, cuts));      // el arreglo se hace en la copia, nunca en tu archivo
+        bool copied = CopyFileExW(src.c_str(), to.c_str(), [](LARGE_INTEGER all, LARGE_INTEGER got, LARGE_INTEGER, LARGE_INTEGER, DWORD, DWORD, HANDLE, HANDLE, LPVOID p) -> DWORD {
+            auto c = (Cx*)p; if (c->fn && all.QuadPart) c->fn(int(got.QuadPart * 90 / all.QuadPart), c->ctx); return Stopped(c->cancel) ? PROGRESS_CANCEL : PROGRESS_CONTINUE; }, &cx, nullptr, COPY_FILE_FAIL_IF_EXISTS) != 0; if (DWORD why = copied ? 0 : GetLastError(); why == ERROR_DISK_FULL || why == ERROR_HANDLE_DISK_FULL || why == ERROR_FILE_TOO_LARGE) full = true;
+        return copied && (!(fixed || !cuts.empty()) || SetFileAttributesW(to.c_str(), FILE_ATTRIBUTE_NORMAL)) && (cuts.empty() || DropEdits(to, cuts));      // el arreglo se hace en la copia, nunca en tu archivo
     };
 
     // Una creación del editor, propia o de otra persona: se comprueba entera y se guarda ya limpia.
@@ -482,7 +489,7 @@ static std::wstring ImportNew(const std::wstring& src, bool smooth, ProgressFn f
     }
 
     // Vídeo: se prueba tal cual con el propio reproductor.
-    bool known = VideoPath(name).empty() && bring(base + ext) && !VideoPath(name).empty(); if (Stopped(cancel)) return fail(99);
+    bool known = VideoPath(name).empty() && bring(base + ext) && !VideoPath(name).empty(); if (Stopped(cancel)) return fail(99); if (full) return fail(1);
     int code = known ? Poster(name, cancel) : 1, flags = code > 9 && code < 90 ? code - 10 : 0; if (code == 99) return fail(99);
     // Muchos .flv y .mkv llevan dentro un vídeo corriente en un envoltorio que Windows no abre: se cambia el envoltorio, sin volver a comprimir.
     if (auto ff = Tool(L"ffmpeg.exe"); code && !flags && !ff.empty() && (ext == L".flv" || ext == L".f4v" || ext == L".mkv")) {
@@ -520,10 +527,12 @@ int RunTune() {
             } else if (!code && b.nFileSizeLow) KeepSound(from, base + L".m4a", smooth, nullptr);
             if (!code && b.nFileSizeLow && MoveFileExW((base + L".parcial").c_str(), (base + L".ligero.mp4").c_str(), MOVEFILE_REPLACE_EXISTING)) {
                 Log(L"Optimizado en %d ms: %s, de %llu a %llu KB", int(GetTickCount64() - t0), name.c_str(), ((ULONGLONG(a.nFileSizeHigh) << 32) | a.nFileSizeLow) / 1024, ((ULONGLONG(b.nFileSizeHigh) << 32) | b.nFileSizeLow) / 1024);
-                if (smooth) { DropFitted(name); Poster(name, nullptr); }
+                // Antes de borrar el original, que puede ser la única copia, el nuevo tiene que abrirse.
+                code = Poster(name, nullptr); if (code > 9 && code < 90) code = 0;
+                if (code) { DeleteFileW((base + L".ligero.mp4").c_str()); Log(L"«%s» ya optimizado no se abre; se sigue usando el original", name.c_str()); } else if (smooth) DropFitted(name);
                 bool used = false; for (auto& m : Monitors()) used |= WallpaperFor(m) == L"video:" + name;
-                if (used) { if (smooth) CloseHandle(Launch(L"--aplicar")); else if (HWND h = FindWindowW(HOST_CLASS, nullptr)) SendMessageW(h, WMA_RELOAD, 0, 0); Sleep(3000); }
-                for (int i = 0; i < 10 && !DeleteFileW(from.c_str()); i++) Sleep(1000);      // el reproductor anterior tarda un instante en soltarlo
+                if (used && !code) { if (smooth) CloseHandle(Launch(L"--aplicar")); else if (HWND h = FindWindowW(HOST_CLASS, nullptr)) SendMessageW(h, WMA_RELOAD, 0, 0); Sleep(3000); }
+                for (int i = 0; !code && i < 10 && !DeleteFileW(from.c_str()); i++) Sleep(1000);      // el reproductor anterior tarda un instante en soltarlo
             } else { DeleteFileW((base + L".parcial").c_str()); Log(L"No se pudo optimizar «%s»; se sigue usando tal cual", name.c_str()); }
         }
         if (code && !VideoPath(name).empty()) CfgPut(L"intentados", name, L"1"); CfgPut(L"pendiente", name, nullptr); if (HWND w = FindWindowW(PANEL_CLASS, nullptr)) PostMessageW(w, WMA_TUNED, 101, 0);
