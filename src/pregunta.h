@@ -10,7 +10,7 @@ static float AskTable(float x, float y, float w, float k, bool draw) {      // Â
     return y - from;
 }
 static void DrawAsk() {
-    P.hits.clear(); AddHit({0, 0, P.w, P.h}, [] {}); float k = To(L"pregunta", 1), w = std::min(500.f, P.w - 40), in = w - 56; bool table = Ak.text.find(L'\t') != Ak.text.npos; float th = table ? AskTable(0, 0, in, 0, false) : Tall(Ak.text, P.wrap, in), h = 28 + 30 + 12 + th + 26 + 40 + 24; Fill({0, 0, P.w, P.h}, 0, Raw(0, .55f * k));
+    P.hits.clear(); P.told.clear(); AddHit({0, 0, P.w, P.h}, [] {}); float k = To(L"pregunta", 1), w = std::min(500.f, P.w - 40), in = w - 56; bool table = Ak.text.find(L'\t') != Ak.text.npos; float th = table ? AskTable(0, 0, in, 0, false) : Tall(Ak.text, P.wrap, in), h = 28 + 30 + 12 + th + 26 + 40 + 24; Fill({0, 0, P.w, P.h}, 0, Raw(0, .55f * k));
     float x = (P.w - w) / 2, y = std::max(10.f, (P.h - h) / 2) + (1 - k) * 14; D2D1_RECT_F b{x, y, x + w, y + h}; for (int g = 10; g > 0; g--) Stroke({b.left - g, b.top - g + 5, b.right + g, b.bottom + g + 5}, 16.f + g, Raw(0, .07f * k), 2); Fill(b, 16, C(Blend(kInk, 0xFFFFFF, .09f), k)); Stroke({b.left + .5f, b.top + .5f, b.right - .5f, b.bottom - .5f}, 16, C(0xFFFFFF, .12f * k), 1);
     Text(Ak.title, P.head, {x + 28, y + 26, b.right - 28, y + 58}, C(kText, k)); if (table) AskTable(x + 28, y + 70, in, k, true); else Text(Ak.text, P.wrap, {x + 28, y + 70, b.right - 28, y + 72 + th}, C(kText, .82f * k));
     int n = (int)Ak.buttons.size(); float at = b.right - 28, by = b.bottom - 64; std::vector<D2D1_RECT_F> r(n); for (int i = n - 1; i >= 0; i--) { float bw = std::max(104.f, Width(Ak.buttons[i], P.mid) + 40); r[i] = {at - bw, by, at, by + 40}; at -= bw + 10; }

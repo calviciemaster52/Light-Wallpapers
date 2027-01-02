@@ -26,6 +26,18 @@ $rotos = @(); if ($peli) {
   $c = Acabar (Lanzar $dos @('--captura', 'video:peli', "`"$caja\peli.jpg`"", '0', '640', '360')); Comprobar 'el resultado se ve' ((($c -eq 0) -or ($c -ge 10 -and $c -lt 90)) -and (Get-Item "$caja\peli.jpg" -ErrorAction Ignore).Length -gt 3000) "($c)"
   $malos = @($rotos | ForEach-Object { $c = Acabar $_.p 80; if ($c -notin 0, 1) { "roto$($_.k): $c" } }); Comprobar 'seis vídeos dañados' (!$malos.Count) ($malos -join ', ')
 }
+# Lo que se sube a la galería: un vídeo con sonido, preparado como para compartirlo y revisado con las mismas reglas que el servidor. Quedan en pruebas\salida para pasárselos a él.
+if ($listo) {
+  $onda = [byte[]]::new(44 + 48000 * 4 * 2); $w = [IO.BinaryWriter]::new([IO.MemoryStream]::new($onda)); $w.Write([char[]]'RIFF'); $w.Write([int]($onda.Length - 8)); $w.Write([char[]]'WAVEfmt '); $w.Write(16); $w.Write([int16]1); $w.Write([int16]2); $w.Write(48000); $w.Write(192000); $w.Write([int16]4); $w.Write([int16]16); $w.Write([char[]]'data'); $w.Write([int]($onda.Length - 44))
+  for ($n = 0; $n -lt 96000; $n++) { $v = [int16](32000 * [Math]::Sin($n * .0576)); $w.Write($v); $w.Write($v) }; $w.Dispose(); [IO.File]::WriteAllBytes("$dos\tono.wav", $onda)
+  $c = Acabar (Lanzar $dos @('--aparte', 'sonido', "`"$dos\tono.wav`"", "`"$dos\fondos\peli.m4a`"", '0,30,0,0,0,0')); Comprobar 'el sonido de prueba' (($c -eq 0) -and (Get-Item "$dos\fondos\peli.m4a" -ErrorAction Ignore).Length -gt 3000) "($c)"
+  # A la vez, uno que parpadea en blanco y negro: ese no se puede compartir.
+  $malo = [Windows.Media.Imaging.GifBitmapEncoder]::new(); foreach ($k in 0..19) { [byte[]]$px = if ($k % 2) { , [byte]255 * 172800 } else { [byte[]]::new(172800) }; $malo.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create([Windows.Media.Imaging.BitmapSource]::Create(320, 180, 96, 96, [Windows.Media.PixelFormats]::Bgr24, $null, $px, 960))) }; $f = [IO.File]::Create("$uno\flash.gif"); $malo.Save($f); $f.Dispose()
+  $c = Acabar (Lanzar $uno @('--importar', "`"$uno\flash.gif`"")); Comprobar 'el vídeo que parpadea' ($c -eq 0) "($c)"; $null = Acabar (Lanzar $uno @('--captura', 'video:flash', "`"$uno\fondos\flash.jpg`"", '0', '640', '360')); $null = Acabar (Lanzar $dos @('--captura', 'video:peli', "`"$dos\fondos\peli.jpg`"", '0', '640', '360'))
+  $a = Lanzar $uno @('--limpia', 'video:flash', "`"$uno\copia`""); $b = Lanzar $dos @('--limpia', 'video:peli', "`"$dos\copia`""); $c = Acabar $a; Comprobar 'con destellos no se comparte' ($c -eq 3) "($c)"; if ($c -ne 3) { Registro $uno }
+  $c = Acabar $b; $m = Get-Item "$dos\copia.mp4", "$dos\copia.m4a" -ErrorAction Ignore; Comprobar 'la copia para la galería pasa la revisión' (($c -eq 0) -and $m.Count -eq 2) "($c, $($m.Count) archivos)"; if ($c -ne 0) { Registro $dos }
+  New-Item "$PSScriptRoot\salida" -ItemType Directory -Force | Out-Null; foreach ($k in 'mp4', 'm4a', 'mini.jpg') { Copy-Item "$dos\copia.$k" "$PSScriptRoot\salida\exportado.$k" -ErrorAction Ignore }
+}
 # Quien lo lance a mano no consigue nada raro
 $c = Acabar (Lanzar $uno @('--aparte', 'video', 'C:\no\existe.mp4', "`"$uno\x.mp4`"", '0,30,640,360,0,0')); Comprobar 'un archivo que no existe' ($c -eq 1) "($c)"; $c = Acabar (Lanzar $uno @('--aparte', 'otra', 'a', 'b', 'nada')); Comprobar 'una orden sin sentido' ($c -eq 1) "($c)"
 Start-Sleep -Milliseconds 300; Comprobar 'no queda ningún proceso suelto' (!(Get-Process LightWallpapers -ErrorAction Ignore | Where-Object { $_.Path -like "$caja\*" })); Remove-Item $caja -Recurse -Force -ErrorAction Ignore; Write-Host "`nHa tardado $([int]$reloj.Elapsed.TotalSeconds) s."

@@ -1,7 +1,7 @@
 ﻿# El ratón de verdad: pasar por encima, pulsar y arrastrar. La 6.2 salió con un clic en el lienzo de Light Creator que cerraba el editor y con los
 # deslizadores quietos, y hasta la 7.2 las tarjetas parpadeaban al dejar el ratón quieto: ninguna prueba lo vio porque solo se pulsaban botones.
 param([string]$Exe = "dist\LightWallpapers.exe")
-$ErrorActionPreference = 'Stop'; . "$PSScriptRoot\comun.ps1"; $sitio = Join-Path $PSScriptRoot 'sitio_raton'; Sitio $sitio
+$ErrorActionPreference = 'Stop'; . "$PSScriptRoot\comun.ps1"; $sitio = Join-Path $PSScriptRoot 'sitio_raton'; Sitio $sitio 'creador_facil=0'
 
 # Quieto sobre una tarjeta: se enciende una vez y ahí se queda. Si parpadea, el registro lo apunta una y otra vez. (Solo en el escritorio aparte: en otro, Windows avisa de que el ratón no está ahí)
 $env:FONDO_TRAZA = '1'; $v = Abrir $sitio '--panel'; $w = $v.w; $sobre = { @(Get-Content "$sitio\registro.txt" -Encoding utf8 -ErrorAction Ignore | Where-Object { $_ -match 'ratón sobre: (?!ninguno)' }).Count }
@@ -10,7 +10,7 @@ if ($aparte) {
   Comprobar 'el ratón quieto no hace parpadear la tarjeta' (($quieto -join ' ') -eq '1 1') "($($quieto -join ', ') cambios)"; $null = Foto $w 'raton_encima'
 }
 # En Personalizar, arrastrar «Acercar» tiene que quedar guardado: cada fondo cambiado deja su archivo
-$hechos = { @(Get-ChildItem "$sitio\fondos" -Filter '_r_*.crea' -ErrorAction Ignore).Count }; $null = Pulsar $w 'Personalizar'; $q = Buscar $w 'Acercar*' 10; $antes = & $hechos
+$hechos = { @(Get-ChildItem "$sitio\fondos" -Filter '_r_*.crea' -ErrorAction Ignore).Count }; $null = Pulsar $w 'Personalizar'; $null = Pulsar $w 'Forma' 10; $q = Buscar $w 'Acercar*' 10; $antes = & $hechos
 if ($q) { Arrastrar $w ($q.x + $q.an * .3) ($q.y + $q.al / 2) ($q.x + $q.an * .85) ($q.y + $q.al / 2) }; Comprobar 'el deslizador «Acercar» se arrastra y se guarda' ($q -and $antes -eq 0 -and (Esperar { (& $hechos) -eq 1 })) "($antes, $(& $hechos))"
 Comprobar 'la ventana sigue abierta tras arrastrar' (Cerrar $v); $env:FONDO_TRAZA = $null
 

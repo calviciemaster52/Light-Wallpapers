@@ -13,7 +13,7 @@
 #endif
 
 #define APP_NAME     L"Light Wallpapers"
-#define APP_VERSION  L"7.3"
+#define APP_VERSION  L"7.4"
 bool Trial();                           // variable FONDO_PRUEBA: otra copia, para probar sin tocar la que está en uso
 #define HOST_CLASS   (Trial() ? L"LightWallpapersHostPrueba" : L"LightWallpapersHost")
 #define PLAYER_CLASS L"LightWallpapersPlayer"
@@ -138,7 +138,7 @@ int RunSaver(HINSTANCE);      // salvapantallas: el mismo reproductor, por encim
 
 // Porcentaje de 0 a 100 o, en negativo, qué se está haciendo a partir de ahora: cada paso empieza su propia cuenta.
 using ProgressFn = void (*)(int percent, void* ctx);
-enum { STEP_HELPER = -1, STEP_DOWNLOAD = -2, STEP_CONVERT = -3, STEP_CLEAN = -4, STEP_UPLOAD = -5 };
+enum { STEP_HELPER = -1, STEP_DOWNLOAD = -2, STEP_CONVERT = -3, STEP_CLEAN = -4, STEP_UPLOAD = -5, STEP_CHECK = -6 };
 
 #include "creacion.h"
 // Escenario: el dibujante del escritorio dentro de las ventanas del programa, en su propio hilo. Las medidas de LayerBox van de 0 a 1.
@@ -180,18 +180,22 @@ std::wstring Song(bool artist);      // la canción que suena en el PC, o su art
 // Red. Solo https, solo cuando el usuario abre la galería o añade un enlace.
 bool IsLink(const std::wstring& s);
 std::wstring Grab(const std::wstring& url, ProgressFn fn, void* ctx, HANDLE cancel, std::wstring& error);      // enlace -> archivo temporal; «YTDLP» si falta el descargador
+std::wstring NewTemp();      // una carpeta temporal nueva, acabada en «\» (vacío si no se puede); se borra con DropTemp
 void DropTemp(const std::wstring& file);
 void SweepTemp();                           // restos de otra vez que se cerró a medias
 bool GetHelper(ProgressFn fn, void* ctx, HANDLE cancel);      // descarga el ayudante de vídeos de internet, con su huella comprobada
 struct Shared { std::wstring id, kind, title, author, tag, license, date; UINT w = 0, h = 0, seconds = 0; ULONGLONG bytes = 0, thumbBytes = 0; std::string sha, thumbSha; ULONGLONG soundBytes = 0; std::string soundSha; int used = -1;      // used: veces que se ha descargado, si se sabe
     bool net = false, house = false, voted = false; std::wstring user, photo, state, reason; int votes = 0, reviews = 0, myStars = 0; float stars = 0; std::wstring myText; };      // desde «net», lo que solo sabe el servidor de cuentas: net, el archivo está en él; house, es de la casa y está en GitHub; state y reason, solo en lo propio y en lo que espera revisión
 struct Upload { std::wstring id, title, author, tag, license; bool sound; };
-bool GetUpdate(const std::wstring& version, ProgressFn fn, void* ctx, HANDLE cancel);      // baja la versión nueva, la comprueba y la deja puesta en el sitio de esta; falta abrirla
+enum { UP_OK, UP_MOVED, UP_STOPPED, UP_NET, UP_SPACE, UP_BAD, UP_SIGN, UP_PLACE, UP_START };
+int GetUpdate(const std::wstring& version, ProgressFn fn, void* ctx, HANDLE cancel, std::wstring& moved, bool alone = false);      // baja la versión nueva, la comprueba y la deja puesta en el sitio de esta; falta abrirla. UP_MOVED: aquí no se puede escribir, y «moved» es la nueva, lista para instalarse. alone: sin nadie delante, exige la firma
+bool UndoUpdate();      // vuelve a poner la versión anterior
 bool Newer(const std::wstring& a, const wchar_t* b = APP_VERSION); bool NewsDue(); int LookNew(bool tell);      // mirar si hay versión nueva: queda en «nueva»; con tell, el vigilante avisa una sola vez. Devuelve 0 si se pudo mirar
 bool SignRefused();      // la última versión que se intentó poner no llevaba una firma buena
-bool SignOn(); bool SignedBy(const std::string& key, const std::wstring& version, const std::string& sha, std::string signature); bool MayInstall(const std::wstring& version, const std::string& sha, const std::string& signature);      // la firma de las versiones nuevas: firma.cpp
+bool SignOn(); bool SignedBy(const std::string& key, const std::wstring& version, const std::string& sha, std::string signature); bool MayInstall(const std::wstring& version, const std::string& sha, const std::string& signature, bool strict = false);      // la firma de las versiones nuevas: firma.cpp
 int RunSigned(const std::wstring& file, const std::wstring& signature, const std::wstring& version, const std::wstring& key);      // solo para la prueba: 0 buena, 1 mala, 2 sin firma
 bool Installed(); bool CanInstall(); std::wstring InstallDir(); bool Install(bool desktopIcon, bool startWithPc, bool rightClick); void NoteVersion();      // el programa se instala solo, para este usuario
+std::vector<std::wstring> OldData(); int OldRules(const std::wstring& dir); void OldDone(const std::wstring& dir);      // carpetas de otras copias del programa con fondos que aquí faltan; si era la que se usaba al instalar esta (2, y manda en los ajustes; 1, parece que sí, y solo añade); y que ya se ha atendido
 int RunInstalled(const std::wstring& flags); int RunUninstall(bool quiet); std::wstring ContextExe();
 void DropOld_();      // el programa anterior, apartado al actualizar
 bool GalleryIndex(std::vector<Shared>& out, std::wstring& newer);      // newer: versión publicada más reciente
@@ -210,6 +214,9 @@ std::wstring ImportFile(const std::wstring& src, bool smoothLoop, ProgressFn fn,
 struct Found { std::wstring file, title, thumb, from; ULONGLONG bytes = 0; bool take = true, have = false, scene = false; };      // scene: de una escena solo se trae su imagen principal
 std::vector<Found> FindOthers(int& other); std::wstring FoundKey(const std::wstring& file);      // other: los que solo funcionan en su programa (webs, escenas)
 bool ExportClean(const std::wstring& id, const std::wstring& base, bool sound, Shared& out, ProgressFn fn, void* ctx, HANDLE cancel);      // copia para publicar, sin ningún dato oculto
+static const ULONGLONG kGive = 50ull << 20; static const double kLongest = 180;      // lo que puede pesar lo que se sube a la galería
+enum { FILM_GOOD, FILM_BAD, FILM_FLASH }; int SafeFilm(const std::wstring& film, const std::wstring& song, HANDLE cancel);      // un vídeo de la galería, ya bajado: el sonido, con el volumen a raya, y la imagen, sin destellos fuertes
+int RunClean(const std::wstring& id, const std::wstring& base);      // prepara un fondo como para subirlo, sin subirlo
 enum { SHOT_CONVERT = 2, SHOT_HEAVY = 4 };   // --captura devuelve 10 + estas marcas si el vídeo se ve, pero conviene convertirlo
 
 // Escritorio
@@ -225,5 +232,5 @@ bool DarkMode();               void SetDarkMode(bool on);
 bool Transparency();           void SetTransparency(bool on);
 bool AutoAccent();             void SetAutoAccent(bool on);
 bool WindowAnimations();       void SetWindowAnimations(bool on);
-bool Autostart();              void SetAutostart(bool on);     bool StaleAutostart(); bool StartsHere(); int RunFix(); void FixPaths();
+bool Autostart();              void SetAutostart(bool on);     bool StaleAutostart(); bool StartsHere(); std::vector<std::wstring> LinkedExes(); int RunFix(); void FixPaths();
 bool Saver();                  void SetSaver(bool on);

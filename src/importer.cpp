@@ -1,6 +1,9 @@
 // Importador. Lo normal es que añadir sea inmediato: si la gráfica entiende el vídeo, se usa tal cual (con un enlace al
 // archivo, que no copia ni ocupa nada). Lo que gastaría de más se convierte después, en segundo plano y una sola vez.
 #include "common.h"
+#include "comunidad.h"
+#include "dentro.h"
+#include "filtros.h"
 #include "malla.h"
 #include <algorithm>
 #include <cmath>
@@ -128,12 +131,12 @@ static void Describe(IMFMediaType* m, const GUID& s, UINT32 w, UINT32 h) {
 // MP4 con H.264: lo que cualquier gráfica de los últimos quince años reproduce sin esfuerzo.
 struct Writer {
     Com<IMFSinkWriter> w; DWORD st = 0; double period = 1 / 30.;
-    HRESULT Open(const std::wstring& path, UINT32 ow, UINT32 oh, double fps, IMFMediaType* input, IMFDXGIDeviceManager* gpu) {
+    HRESULT Open(const std::wstring& path, UINT32 ow, UINT32 oh, double fps, IMFMediaType* input, IMFDXGIDeviceManager* gpu, double rate = 0) {      // rate: bits por segundo; cero, los que hagan falta
         Com<IMFAttributes> a; Com<IMFMediaType> enc, in; period = 1 / fps; UINT32 r = UINT32(fps * 1000 + .5); MUST(MFCreateAttributes(a.put(), 4)); a->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
         if (gpu) { a->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE); a->SetUnknown(MF_SINK_WRITER_D3D_MANAGER, gpu); }
         MUST(MFCreateSinkWriterFromURL(path.c_str(), nullptr, a, w.put()));
         MUST(MFCreateMediaType(enc.put())); Describe(enc, MFVideoFormat_H264, ow, oh); MFSetAttributeRatio(enc, MF_MT_FRAME_RATE, r, 1000);
-        enc->SetUINT32(MF_MT_AVG_BITRATE, UINT32(std::clamp(double(ow) * oh * fps * .25, 2e6, 40e6))); enc->SetUINT32(MF_MT_MPEG2_PROFILE, 100); MUST(w->AddStream(enc, &st));
+        enc->SetUINT32(MF_MT_AVG_BITRATE, UINT32(rate > 0 ? rate : std::clamp(double(ow) * oh * fps * .25, 2e6, 40e6))); enc->SetUINT32(MF_MT_MPEG2_PROFILE, 100); enc->SetUINT32(MF_MT_MAX_KEYFRAME_SPACING, std::max(30u, UINT32(fps * 2 + .5))); MUST(w->AddStream(enc, &st));
         if (!input) { MUST(MFCreateMediaType(in.put())); Describe(in, MFVideoFormat_NV12, ow, oh); input = in; }
         MFSetAttributeRatio(input, MF_MT_FRAME_RATE, r, 1000); MUST(w->SetInputMediaType(st, input, nullptr)); return w->BeginWriting();
     }
@@ -146,7 +149,7 @@ struct Writer {
 static bool Stopped(HANDLE cancel) { return cancel && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0; }
 
 // Convierte con lo que trae Windows. Con gráfica lo hace todo ella; si algo falla se repite solo con el procesador.
-static HRESULT Convert(const std::wstring& src, const std::wstring& tmp, bool smooth, int limit, int W, int H, IMFDXGIDeviceManager* gpu, ProgressFn fn, void* ctx, HANDLE cancel) {
+static HRESULT Convert(const std::wstring& src, const std::wstring& tmp, bool smooth, int limit, int W, int H, IMFDXGIDeviceManager* gpu, ProgressFn fn, void* ctx, HANDLE cancel, double rate) {
     const DWORD V = (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM;
     Com<IMFAttributes> at; Com<IMFSourceReader> rd; Com<IMFMediaType> in, t; MUST(MFCreateAttributes(at.put(), 4));
     at->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
@@ -160,7 +163,7 @@ static HRESULT Convert(const std::wstring& src, const std::wstring& tmp, bool sm
     smooth = smooth && dur > 4; double z = std::min(1.0, std::max(double(W) / w, double(H) / h)), out = std::min(fps, double(limit));
     UINT32 ow = std::max(1u, UINT32(std::lround(w * z / 2))) * 2, oh = std::max(1u, UINT32(std::lround(h * z / 2))) * 2;
     MUST(MFCreateMediaType(t.put())); Describe(t, MFVideoFormat_NV12, ow, oh); MUST(rd->SetCurrentMediaType(V, nullptr, t));
-    Com<IMFMediaType> nv; MUST(rd->GetCurrentMediaType(V, nv.put())); Writer wr; MUST(wr.Open(tmp, ow, oh, out, nv, gpu));
+    Com<IMFMediaType> nv; MUST(rd->GetCurrentMediaType(V, nv.put())); Writer wr; MUST(wr.Open(tmp, ow, oh, out, nv, gpu, rate));
     std::vector<std::vector<BYTE>> head; double first = -1, next = 0, period = 1 / out; int last = -1; const size_t bytes = size_t(ow) * oh * 3 / 2; std::vector<BYTE> mix(smooth ? bytes : 0);
     auto read = [&](IMFSample* s, auto use) -> HRESULT { Com<IMFMediaBuffer> b; BYTE* a; DWORD len; MUST(s->ConvertToContiguousBuffer(b.put())); MUST(b->Lock(&a, nullptr, &len)); if (len >= bytes) use(a); b->Unlock(); return len >= bytes ? S_OK : E_FAIL; };
     for (;;) {
@@ -223,16 +226,17 @@ static HRESULT ConvertAnimation(IWICImagingFactory* f, IWICBitmapDecoder* dec, U
     return wr.w->Finalize();
 }
 
-static bool SaveJpg(IWICImagingFactory* f, IWICBitmapSource* src, const std::wstring& path) {
+static ULONGLONG Weight(const std::wstring& p) { WIN32_FILE_ATTRIBUTE_DATA a; return GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &a) ? ULONGLONG(a.nFileSizeHigh) << 32 | a.nFileSizeLow : ~0ull; }
+static bool SaveJpg(IWICImagingFactory* f, IWICBitmapSource* src, const std::wstring& path, float quality = .95f) {
     Com<IWICStream> s; Com<IWICBitmapEncoder> e; Com<IWICBitmapFrameEncode> fr; Com<IPropertyBag2> bag; Com<IWICFormatConverter> c; WICPixelFormatGUID pf = GUID_WICPixelFormat24bppBGR; UINT w, h;
     if (FAILED(f->CreateFormatConverter(c.put())) || FAILED(c->Initialize(src, pf, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) || FAILED(c->GetSize(&w, &h)) || FAILED(f->CreateStream(s.put())) || FAILED(s->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) ||
         FAILED(f->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, e.put())) || FAILED(e->Initialize(s, WICBitmapEncoderNoCache)) || FAILED(e->CreateNewFrame(fr.put(), bag.put()))) return false;
-    PROPBAG2 o{}; o.pstrName = (LPOLESTR)L"ImageQuality"; VARIANT v; VariantInit(&v); v.vt = VT_R4; v.fltVal = .95f; bag->Write(1, &o, &v);
+    PROPBAG2 o{}; o.pstrName = (LPOLESTR)L"ImageQuality"; VARIANT v; VariantInit(&v); v.vt = VT_R4; v.fltVal = quality; bag->Write(1, &o, &v);
     return SUCCEEDED(fr->Initialize(bag)) && SUCCEEDED(fr->SetSize(w, h)) && SUCCEEDED(fr->SetPixelFormat(&pf)) && SUCCEEDED(fr->WriteSource(c, nullptr)) && SUCCEEDED(fr->Commit()) && SUCCEEDED(e->Commit());
 }
 
 // Último recurso, si está instalado: FFmpeg, que lee prácticamente todo.
-static int WithFfmpeg(const std::wstring& src, const std::wstring& tmp, bool smooth, int limit, int W, int H, ProgressFn fn, void* ctx, HANDLE cancel) {
+static int WithFfmpeg(const std::wstring& src, const std::wstring& tmp, bool smooth, int limit, int W, int H, ProgressFn fn, void* ctx, HANDLE cancel, double rate) {
     if (GetEnvironmentVariableW(L"FONDO_SIN_FFMPEG", nullptr, 0)) return -1;      // para probar un PC que no lo tiene
     auto ffmpeg = Tool(L"ffmpeg.exe"), ffprobe = Tool(L"ffprobe.exe"); if (ffmpeg.empty() || ffprobe.empty()) return -1;
     std::map<std::string, std::string> v; std::string codec; bool inVideo = false;
@@ -272,7 +276,7 @@ static int WithFfmpeg(const std::wstring& src, const std::wstring& tmp, bool smo
         } else a += L"-vf \"" + f + L"\" ";
         int g = std::max(30, int(outFps * 2 + .5));
         a += L"-c:v libx264 -preset veryfast -crf 17 -profile:v high -bf 2 -refs 3 -rc-lookahead 25 -threads 6 -g " + std::to_wstring(g) +
-             L" -maxrate 20M -bufsize 30M -flags +cgop -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv ";
+             L" -maxrate " + std::to_wstring(rate > 0 ? int(rate) : 20000000) + L" -bufsize " + std::to_wstring(rate > 0 ? int(rate) : 30000000) + L" -flags +cgop -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv ";
     }
     a += L"-movflags +faststart -f mp4 \"" + tmp + L"\"";
     int last = -1;
@@ -285,30 +289,48 @@ static int WithFfmpeg(const std::wstring& src, const std::wstring& tmp, bool smo
 }
 
 // El sonido se guarda aparte, en AAC: el vídeo no carga con él si no se va a oír. Con bucle suave se funde igual que la imagen.
-static HRESULT CopySound(const std::wstring& src, const std::wstring& to, bool smooth, HANDLE cancel, double film = 0) {      // film: lo que dura la imagen, si no es lo mismo
+static HRESULT CopySound(const std::wstring& src, const std::wstring& to, bool smooth, HANDLE cancel, double film = 0, float gain = 1, double stop = 0) {      // film: lo que dura la imagen, si no es lo mismo; gain: por cuánto se multiplica; stop: lo más que puede durar
     const DWORD A = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM; const UINT32 R = 48000; Com<IMFSourceReader> rd; Com<IMFMediaType> pcm, aac; Com<IMFSinkWriter> w; Com<IMFAttributes> at; DWORD st = 0; double dur = 0;
     MUST(MFCreateSourceReaderFromURL(src.c_str(), nullptr, rd.put())); rd->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE); if (FAILED(rd->SetStreamSelection(A, TRUE))) return S_FALSE;
     auto type = [&](Com<IMFMediaType>& t, const GUID& s) { MFCreateMediaType(t.put()); t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio); t->SetGUID(MF_MT_SUBTYPE, s); t->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2); t->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, R); t->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16); };
     type(pcm, MFAudioFormat_PCM); type(aac, MFAudioFormat_AAC); aac->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 20000); MUST(rd->SetCurrentMediaType(A, nullptr, pcm));
-    PROPVARIANT pv; PropVariantInit(&pv); if (SUCCEEDED(rd->GetPresentationAttribute((DWORD)MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &pv))) dur = pv.uhVal.QuadPart / 1e7; if (film > 0) dur = std::min(dur, film); smooth = smooth && dur > 4;
+    PROPVARIANT pv; PropVariantInit(&pv); if (SUCCEEDED(rd->GetPresentationAttribute((DWORD)MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &pv))) dur = pv.uhVal.QuadPart / 1e7; if (film > 0) dur = std::min(dur, film); const bool cut = stop > 0 && dur > stop; if (cut) { dur = stop; smooth = true; } const UINT64 end = UINT64(dur * R); smooth = smooth && dur > 4;
     MUST(MFCreateAttributes(at.put(), 1)); at->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4); MUST(MFCreateSinkWriterFromURL(to.c_str(), nullptr, at, w.put())); MUST(w->AddStream(aac, &st)); MUST(rd->GetCurrentMediaType(A, pcm.put())); MUST(w->SetInputMediaType(st, pcm, nullptr)); MUST(w->BeginWriting());
     std::vector<short> head; UINT64 seen = 0, done = 0, tail = UINT64(std::max(0., dur - 1) * R); int peak = 0;
     for (;;) {
-        if (Stopped(cancel)) return E_ABORT; DWORD fl = 0; Com<IMFSample> s; MUST(rd->ReadSample(A, 0, nullptr, &fl, nullptr, s.put())); if (fl & MF_SOURCE_READERF_ERROR) return E_FAIL;
+        if (Stopped(cancel)) return E_ABORT; if (cut && seen >= end) break; DWORD fl = 0; Com<IMFSample> s; MUST(rd->ReadSample(A, 0, nullptr, &fl, nullptr, s.put())); if (fl & MF_SOURCE_READERF_ERROR) return E_FAIL;
         if (s) {
             Com<IMFMediaBuffer> b, o; BYTE* p; DWORD len; MUST(s->ConvertToContiguousBuffer(b.put())); MUST(b->Lock(&p, nullptr, &len)); std::vector<short> q((short*)p, (short*)p + len / 2); b->Unlock(); size_t from = 0;
             for (size_t i = 0; i + 1 < q.size(); i += 2, seen++) {
-                peak = std::max({peak, std::abs(int(q[i])), std::abs(int(q[i + 1]))}); if (!smooth) continue;
+                if (cut && seen >= end) { q.resize(i); break; } peak = std::max({peak, std::abs(int(q[i])), std::abs(int(q[i + 1]))}); if (!smooth) continue;
                 if (seen < R) { head.push_back(q[i]); head.push_back(q[i + 1]); from = i + 2; }
-                else if (seen >= tail && (seen - tail) * 2 + 1 < head.size()) { double k = double(seen - tail) / R; for (int c = 0; c < 2; c++) q[i + c] = short(q[i + c] * std::sqrt(1 - k) + head[(seen - tail) * 2 + c] * std::sqrt(k)); }
+                else if (seen >= tail && (seen - tail) * 2 + 1 < head.size()) { double k = double(seen - tail) / R; for (int c = 0; c < 2; c++) q[i + c] = short(std::clamp(q[i + c] * std::sqrt(1 - k) + head[(seen - tail) * 2 + c] * std::sqrt(k), -32767., 32767.)); }
             }
-            DWORD bytes = DWORD((q.size() - from) * 2); if (!bytes) continue; BYTE* d; Com<IMFSample> n; MUST(MFCreateMemoryBuffer(bytes, o.put())); MUST(o->Lock(&d, nullptr, nullptr)); memcpy(d, q.data() + from, bytes); o->Unlock(); o->SetCurrentLength(bytes);
+            if (gain < 1) for (auto& v : q) v = short(v * gain); DWORD bytes = DWORD((q.size() - from) * 2); if (!bytes) continue; BYTE* d; Com<IMFSample> n; MUST(MFCreateMemoryBuffer(bytes, o.put())); MUST(o->Lock(&d, nullptr, nullptr)); memcpy(d, q.data() + from, bytes); o->Unlock(); o->SetCurrentLength(bytes);
             MUST(MFCreateSample(n.put())); n->AddBuffer(o); n->SetSampleTime(LONGLONG(done * 1e7 / R)); n->SetSampleDuration(LONGLONG(bytes / 4 * 1e7 / R)); MUST(w->WriteSample(st, n)); done += bytes / 4;
         }
         if (fl & MF_SOURCE_READERF_ENDOFSTREAM) break;
     }
     if (!done || peak < 40) return S_FALSE;      // pista muda: no merece la pena
     return w->Finalize();
+}
+// El de la galería, además, con el volumen a raya: se escucha entero una vez para saber cuánto hay que bajarlo y se vuelve a guardar.
+static HRESULT CalmSound(const std::wstring& src, const std::wstring& to) {
+    const DWORD A = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM; Com<IMFSourceReader> rd; Com<IMFMediaType> t; auto all = std::make_unique<Loud>(); MUST(MFCreateSourceReaderFromURL(src.c_str(), nullptr, rd.put())); rd->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE); if (FAILED(rd->SetStreamSelection(A, TRUE))) return S_FALSE;
+    MUST(MFCreateMediaType(t.put())); t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio); t->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM); t->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2); t->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000); t->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16); MUST(rd->SetCurrentMediaType(A, nullptr, t));
+    for (;;) { DWORD fl = 0; Com<IMFSample> s; MUST(rd->ReadSample(A, 0, nullptr, &fl, nullptr, s.put())); if (fl & MF_SOURCE_READERF_ERROR) return E_FAIL; if (s) { Com<IMFMediaBuffer> b; BYTE* p; DWORD len; MUST(s->ConvertToContiguousBuffer(b.put())); MUST(b->Lock(&p, nullptr, &len)); all->Feed((const short*)p, len / 4); b->Unlock(); } if (fl & MF_SOURCE_READERF_ENDOFSTREAM) break; }
+    rd.reset(); return CopySound(src, to, false, nullptr, 0, all->Gain(), 500);      // 10 MB de sonido son unos ocho minutos y medio
+}
+// Busca destellos fuertes en un vídeo: mira la luz de 576 zonas en cada imagen. S_FALSE si los hay.
+static HRESULT Blinks(const std::wstring& src) {
+    const DWORD V = (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM; Com<IMFSourceReader> rd; Com<IMFMediaType> t; UINT32 w = 0, h = 0; auto all = std::make_unique<Flash>(); MUST(MFCreateSourceReaderFromURL(src.c_str(), nullptr, rd.put())); rd->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE); MUST(rd->SetStreamSelection(V, TRUE));
+    MUST(MFCreateMediaType(t.put())); t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video); t->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12); MUST(rd->SetCurrentMediaType(V, nullptr, t)); t.reset(); MUST(rd->GetCurrentMediaType(V, t.put())); MUST(MFGetAttributeSize(t, MF_MT_FRAME_SIZE, &w, &h)); if (w < 64 || h < 36) return E_FAIL;
+    float curve[256], light[Flash::W * Flash::H]; for (int i = 0; i < 256; i++) curve[i] = float(std::pow(std::clamp((i - 16) / 219., 0., 1.), 2.2));
+    for (;;) {
+        DWORD fl = 0; LONGLONG at = 0; Com<IMFSample> s; MUST(rd->ReadSample(V, 0, nullptr, &fl, &at, s.put())); if (fl & MF_SOURCE_READERF_ERROR) return E_FAIL; if (fl & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) { t.reset(); MUST(rd->GetCurrentMediaType(V, t.put())); MUST(MFGetAttributeSize(t, MF_MT_FRAME_SIZE, &w, &h)); if (w < 64 || h < 36) return E_FAIL; }
+        if (s) { Com<IMFMediaBuffer> b; BYTE* p; DWORD len; MUST(s->ConvertToContiguousBuffer(b.put())); MUST(b->Lock(&p, nullptr, &len)); if (len >= size_t(w) * h * 3 / 2) { for (int y = 0; y < Flash::H; y++) for (int x = 0; x < Flash::W; x++) { float v = 0; for (int k = 0; k < 16; k++) v += curve[p[size_t((y * 4 + k / 4 + .5) * h / (Flash::H * 4)) * w + size_t((x * 4 + k % 4 + .5) * w / (Flash::W * 4))]]; light[y * Flash::W + x] = v / 16; } all->Feed(light, at / 1e7); } b->Unlock(); if (all->bad) return S_FALSE; }
+        if (fl & MF_SOURCE_READERF_ENDOFSTREAM) return S_OK;
+    }
 }
 static double Length(const std::wstring& file) { Com<IMFSourceReader> rd; PROPVARIANT pv; PropVariantInit(&pv); return SUCCEEDED(MFCreateSourceReaderFromURL(file.c_str(), nullptr, rd.put())) && SUCCEEDED(rd->GetPresentationAttribute((DWORD)MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &pv)) ? pv.uhVal.QuadPart / 1e7 : 0; }
 // ---------- Aparte ----------
@@ -318,7 +340,7 @@ static bool Calm = false;      // lo que no corre prisa espera a que acabe el ju
 static bool Unplugged() { SYSTEM_POWER_STATUS p; return GetSystemPowerStatus(&p) && p.ACLineStatus == 0; }
 static HRESULT Apart(const wchar_t* what, const std::wstring& src, const std::wstring& to, bool smooth, ProgressFn fn, void* ctx, HANDLE cancel, int limit = 0, int W = 0, int H = 0, double film = 0, double* said = nullptr) {
     wchar_t o[120]; swprintf_s(o, L"%d,%d,%d,%d,%.3f,%d", smooth ? 1 : 0, limit, W, H, film, Calm ? 1 : 0); HRESULT hr = E_FAIL; if (src.find(L'"') != src.npos || to.find(L'"') != to.npos) return hr;
-    int code = Run(ExePath(), std::wstring(L"--aparte ") + what + L" \"" + src + L"\" \"" + to + L"\" " + o, cancel, [&](const std::string& l) { if (!l.compare(0, 3, "hr ")) hr = HRESULT(strtoul(l.c_str() + 3, nullptr, 16)); else if (!l.compare(0, 2, "s ")) { if (said) *said = atof(l.c_str() + 2); } else if (fn && !l.empty() && l[0] >= '0' && l[0] <= '9') fn(std::clamp(atoi(l.c_str()), 0, 99), ctx); });
+    int code = Run(ExePath(), std::wstring(L"--aparte ") + what + L" \"" + src + L"\" \"" + to + L"\" " + o, cancel, [&](const std::string& l) { if (!l.compare(0, 3, "hr ")) hr = HRESULT(strtoul(l.c_str() + 3, nullptr, 16)); else if (!l.compare(0, 2, "s ")) { if (said) *said = atof(l.c_str() + 2); } else if (!l.compare(0, 2, "m ")) { if (said) sscanf_s(l.c_str() + 2, "%lf %lf %lf %lf", said, said + 1, said + 2, said + 3); } else if (fn && !l.empty() && l[0] >= '0' && l[0] <= '9') fn(std::clamp(atoi(l.c_str()), 0, 99), ctx); });
     return code == 99 || Stopped(cancel) ? E_ABORT : code ? (FAILED(hr) ? hr : E_FAIL) : hr;
 }
 static double Seconds(const std::wstring& file) { double s = 0; return Apart(L"duracion", file, L"-", false, nullptr, nullptr, nullptr, 0, 0, 0, 0, &s) == S_OK ? s : 0; }
@@ -335,24 +357,29 @@ static void Fit(int& W, int& H) {
     W = std::max(W, 1280) & ~1; H = std::max(H, 720) & ~1;
 }
 // 0 bien, 99 cancelado, otro valor: ni Windows ni FFmpeg pueden con él.
-static int Transcode(const std::wstring& src, const std::wstring& tmp, bool smooth, bool hdr, ProgressFn fn, void* ctx, HANDLE cancel) {
-    int W, H, limit = TopFps(), code = -1; Fit(W, H);
-    if (hdr) { code = WithFfmpeg(src, tmp, smooth, limit, W, H, fn, ctx, cancel); if (!code || code == 99) return code; }      // conserva mejor los colores
-    HRESULT hr = Apart(L"video", src, tmp, smooth, fn, ctx, cancel, limit, W, H);
+static int Transcode(const std::wstring& src, const std::wstring& tmp, bool smooth, bool hdr, ProgressFn fn, void* ctx, HANDLE cancel, const Shape* as = nullptr) {      // as: para la galería, con esas medidas y ese peso
+    int W, H, limit = TopFps(), code = -1; Fit(W, H); if (as) { W = as->w; H = as->h; limit = std::clamp(limit, 30, 60); } double rate = as ? as->rate : 0;
+    if (hdr) { code = WithFfmpeg(src, tmp, smooth, limit, W, H, fn, ctx, cancel, rate); if (!code || code == 99) return code; }      // conserva mejor los colores
+    HRESULT hr = Apart(L"video", src, tmp, smooth, fn, ctx, cancel, limit, W, H, rate);
     if (hr == E_ABORT) return 99; if (SUCCEEDED(hr)) return 0;
     Log(L"Windows no pudo convertir %s (0x%08lX)", src.c_str(), hr);
     if (hr == MF_E_END_OF_STREAM || hr == MF_E_INVALID_FILE_FORMAT) return 1;      // dañado: ningún conversor lo va a arreglar
-    return hdr ? code : WithFfmpeg(src, tmp, smooth, limit, W, H, fn, ctx, cancel);
+    return hdr ? code : WithFfmpeg(src, tmp, smooth, limit, W, H, fn, ctx, cancel, rate);
 }
 // La otra punta de Apart: una sola tarea y fuera.
+static std::wstring SceneArt(const std::wstring& pkg, const std::wstring& out, HANDLE cancel);
 int RunApart(const std::wstring& what, const std::wstring& src, const std::wstring& to, const std::wstring& how) {
     int smooth = 0, limit = 30, W = 0, H = 0, calm = 0; double film = 0; if (swscanf_s(how.c_str(), L"%d,%d,%d,%d,%lf,%d", &smooth, &limit, &W, &H, &film, &calm) != 6) return 1; CoInitializeEx(nullptr, COINIT_MULTITHREADED); MFStartup(MF_VERSION, MFSTARTUP_LITE); if (calm) LowImpact(); Calm = calm != 0;
     auto say = [](const char* t) { DWORD n; WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), t, DWORD(strlen(t)), &n, nullptr); }; static auto tell = say; ProgressFn fn = [](int p, void*) { static int was = -1; if (p != was) { was = p; char t[16]; sprintf_s(t, "%d\n", p); tell(t); } while (Calm && (HasGame() || Unplugged())) Sleep(2000); }; HRESULT hr = E_INVALIDARG; char t[40];
-    if (what == L"video") {
-        hr = E_FAIL; { auto gpu = Gpu(); if (gpu) hr = Convert(src, to, smooth != 0, limit, W, H, gpu, fn, nullptr, nullptr); } if (FAILED(hr)) { Log(L"Conversión con la gráfica: 0x%08lX; se prueba con el procesador", hr); hr = Convert(src, to, smooth != 0, limit, W, H, nullptr, fn, nullptr, nullptr); }
+    if (what == L"video" || what == L"despacio") {      // «despacio»: solo con el procesador, que escribe siempre igual
+        hr = E_FAIL; if (what == L"video") { auto gpu = Gpu(); if (gpu) hr = Convert(src, to, smooth != 0, limit, W, H, gpu, fn, nullptr, nullptr, film); } if (FAILED(hr)) { Log(L"Conversión con la gráfica: 0x%08lX; se prueba con el procesador", hr); hr = Convert(src, to, smooth != 0, limit, W, H, nullptr, fn, nullptr, nullptr, film); }
     } else if (what == L"sonido") hr = CopySound(src, to, smooth != 0, nullptr, film);
+    else if (what == L"modelo" || what == L"imagen") hr = OpenAside(what == L"modelo", src, to, W);
+    else if (what == L"calma") hr = CalmSound(src, to); else if (what == L"destellos") hr = Blinks(src);
+    else if (what == L"medidas") { Com<IMFSourceReader> rd; Com<IMFMediaType> m; UINT32 w = 0, h = 0, n = 0, d = 0; if (SUCCEEDED(hr = MFCreateSourceReaderFromURL(src.c_str(), nullptr, rd.put())) && SUCCEEDED(hr = rd->GetNativeMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, m.put())) && SUCCEEDED(hr = MFGetAttributeSize(m, MF_MT_FRAME_SIZE, &w, &h))) { MFGetAttributeRatio(m, MF_MT_FRAME_RATE, &n, &d); char q[120]; sprintf_s(q, "m %.3f %u %u %.3f\n", Length(src), w, h, d ? double(n) / d : 30); say(q); } }
     else if (what == L"duracion") { sprintf_s(t, "s %.3f\n", Length(src)); say(t); hr = S_OK; }
     else if (what == L"animacion") { Com<IWICImagingFactory> f; Com<IWICBitmapDecoder> d; UINT n = 0; CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(f.put())); if (f && SUCCEEDED(f->CreateDecoderFromFilename(src.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, d.put())) && SUCCEEDED(d->GetFrameCount(&n)) && n) hr = ConvertAnimation(f, d, n, to, limit, W, H, fn, nullptr, nullptr); }
+    else if (what == L"escena") hr = SceneArt(src, to, nullptr).empty() ? E_FAIL : S_OK;
     sprintf_s(t, "hr %08lX\n", (unsigned long)hr); say(t); return SUCCEEDED(hr) ? 0 : 1;
 }
 // YouTube y otras páginas dan el vídeo troceado y con una «lista de edición» de unos milisegundos. Windows no sabe juntar
@@ -428,7 +455,7 @@ static std::wstring ImportNew(const std::wstring& src, bool smooth, ProgressFn f
 std::wstring ImportFile(const std::wstring& src, bool smooth, ProgressFn fn, void* ctx, HANDLE cancel, std::wstring& error, const std::wstring& title) {
     auto mark = Print(src); if (auto had = mark.empty() ? L"" : CfgIn(L"huellas", mark); !had.empty()) { auto n = had.substr(had.find(L':') + 1); if (had[0] == L'v' ? !VideoPath(n).empty() : IsCreation(had) ? Exists(CreationPath(n)) : Exists(LibraryDir() + n)) { error = L"="; return had; } CfgPut(L"huellas", mark, nullptr); }      // «=»: ya lo tenías, es este
     std::wstring art, name = title; if (src.size() > 4 && Lower(src.substr(src.size() - 4)) == L".pkg") {      // una escena de Wallpaper Engine: de ella se trae su imagen o su vídeo
-        CoInitializeEx(nullptr, COINIT_MULTITHREADED); auto root = DataDir() + L"temporal\\", dir = root + L"escena-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L"\\"; CreateDirectoryW(root.c_str(), nullptr); CreateDirectoryW(dir.c_str(), nullptr); art = SceneArt(src, dir + L"escena", cancel);
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED); auto root = DataDir() + L"temporal\\", dir = root + L"escena-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L"\\"; CreateDirectoryW(root.c_str(), nullptr); CreateDirectoryW(dir.c_str(), nullptr); if (Apart(L"escena", src, dir + L"escena", false, nullptr, nullptr, cancel) == S_OK) art = dir + (Exists(dir + L"escena.mp4") ? L"escena.mp4" : L"escena.jpg"); if (!Exists(art)) art.clear();      // se abre aparte: el archivo viene de internet
         if (art.empty()) { DropTemp(dir + L"x"); error = Stopped(cancel) ? Tr(L"Cancelado.", L"Cancelled.") : Tr(L"De esa escena no se puede sacar ninguna imagen: se dibuja entera dentro de Wallpaper Engine.", L"No picture can be taken from that scene: it is drawn entirely inside Wallpaper Engine."); return L""; }
         if (name.empty()) name = Field_(Small(src.substr(0, src.find_last_of(L'\\') + 1) + L"project.json"), "title").substr(0, 80);
     }
@@ -540,6 +567,12 @@ int RunTune() {
     CloseHandle(one); return 0;
 }
 
+// Mira si un vídeo tiene destellos fuertes, en otro hilo, mientras se hace lo demás. S_FALSE si los tiene.
+struct Eye {
+    std::wstring from; HANDLE cancel, run; HRESULT hr = E_FAIL;
+    Eye(const std::wstring& f, HANDLE c) : from(f), cancel(c), run(nullptr) { run = CreateThread(nullptr, 0, [](void* p) -> DWORD { auto l = (Eye*)p; l->hr = Apart(L"destellos", l->from, L"-", false, nullptr, nullptr, l->cancel); return 0; }, this, 0, nullptr); }
+    HRESULT End() { if (run) { WaitForSingleObject(run, INFINITE); CloseHandle(run); run = nullptr; } return hr; } ~Eye() { End(); } Eye(const Eye&) = delete;
+};
 // Lo que se publica se vuelve a generar: así no lleva dentro ni ubicación, ni autor, ni ruta, ni nada que no sea la imagen.
 bool ExportClean(const std::wstring& id, const std::wstring& base, bool sound, Shared& out, ProgressFn fn, void* ctx, HANDLE cancel) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED); MFStartup(MF_VERSION, MFSTARTUP_LITE); auto name = id.substr(id.find(L':') + 1); bool video = id.rfind(L"video:", 0) == 0; out.kind = video ? L"video" : L"imagen";
@@ -547,8 +580,9 @@ bool ExportClean(const std::wstring& id, const std::wstring& base, bool sound, S
     auto small_ = [&](const std::wstring& from, const std::wstring& to, UINT max, UINT* ow, UINT* oh) {
         Com<IWICBitmapDecoder> d; Com<IWICBitmapFrameDecode> b; Com<IWICFormatConverter> c; Com<IWICBitmapScaler> s; UINT w = 0, h = 0; if (FAILED(f->CreateDecoderFromFilename(from.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, d.put())) || FAILED(d->GetFrame(0, b.put())) || FAILED(b->GetSize(&w, &h)) || !w || !h) return false;
         double z = std::min(1., double(max) / std::max(w, h)); UINT tw = std::max(1u, UINT(w * z + .5)), th = std::max(1u, UINT(h * z + .5)); if (ow) { *ow = tw; *oh = th; }
-        return SUCCEEDED(f->CreateFormatConverter(c.put())) && SUCCEEDED(c->Initialize(b, GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) && SUCCEEDED(f->CreateBitmapScaler(s.put())) && SUCCEEDED(s->Initialize(c, tw, th, WICBitmapInterpolationModeFant)) && SaveJpg(f, s, to);
+        return SUCCEEDED(f->CreateFormatConverter(c.put())) && SUCCEEDED(c->Initialize(b, GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) && SUCCEEDED(f->CreateBitmapScaler(s.put())) && SUCCEEDED(s->Initialize(c, tw, th, WICBitmapInterpolationModeFant)) && [&] { for (float q = .95f; q > .5f; q -= .08f) { if (!SaveJpg(f, s, to, q)) return false; if (Weight(to) <= dentro::kPicture) return true; } return false; }();      // el servidor admite 4 MB por imagen: las que tienen mucho detalle se aprietan un poco más
     };
+    if (auto p = PosterPath(id, 0, 0); (video || IsCreation(id)) && !Exists(p)) Run(ExePath(), L"--captura \"" + id + L"\" \"" + p + L"\" -1 640 360 0", cancel, [](const std::string&) {});      // recién traído de otro PC: su imagen fija aún no está hecha
     if (IsCreation(id)) {
         Creation c; if (!ReadCreation(CreationPath(name), c) || c.layers[0].style() == 5) return false; out.kind = L"creado";
         // Solo viaja lo que se ve: ni la foto que hubo antes de fondo, ni el nombre de un vídeo que ya no está, ni las imágenes ocultas.
@@ -556,7 +590,7 @@ bool ExportClean(const std::wstring& id, const std::wstring& base, bool sound, S
         for (auto& a : c.assets) {      // sus imágenes también se rehacen: dentro no puede ir otra cosa
             if (IsMesh(*a)) { Mesh m; if (!ReadMesh(*a, m)) return false; a = std::make_shared<const std::string>(PackMesh(m)); continue; }      // un modelo 3D son solo puntos y triángulos, sin nada más dentro
             auto p = base + L".capa"; DWORD n = 0; HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); if (h == INVALID_HANDLE_VALUE) return false; bool ok = WriteFile(h, a->data(), (DWORD)a->size(), &n, nullptr) && n == a->size(); CloseHandle(h);
-            a = ok ? CleanImage(p) : nullptr; DeleteFileW(p.c_str()); if (!a) return false;
+            a = ok ? CleanImage(p) : nullptr; for (double z = 3072; a && a->size() > dentro::kPicture && z > 400; z *= .8) a = CleanImage(p, z); DeleteFileW(p.c_str()); if (!a) return false;
         }
         out.w = 1920; out.h = 1080;
         return small_(PosterPath(id, 0, 0), base + L".mini.jpg", 480, nullptr, nullptr) && SaveCreation(base + L".crea", c);
@@ -564,12 +598,32 @@ bool ExportClean(const std::wstring& id, const std::wstring& base, bool sound, S
     if (!small_(PosterPath(id, 0, 0), base + L".mini.jpg", 480, nullptr, nullptr)) return false;
     if (!video) return small_(PosterPath(id, 0, 0), base + L".jpg", 3840, &out.w, &out.h);
     auto from = VideoPath(name), to = base + L".mp4"; if (from.empty()) return false;
-    if (Transcode(from, to, false, false, fn, ctx, cancel)) return false;      // también el ya aligerado: nada se publica sin volver a generarse
-    if (sound) KeepSound(SoundPath(name), base + L".m4a", false, cancel);
+    double m[4]{}; Shape as; if (Apart(L"medidas", from, L"-", false, nullptr, nullptr, cancel, 0, 0, 0, 0, m) != S_OK) return false; if (m[0] > kLongest + .4 || !FitFilm(m[0], m[1], m[2], std::min(m[3], double(std::clamp(TopFps(), 30, 60))), kGive, as)) { out.reason = L"largo"; return false; }      // se sabe antes de hacerle esperar
+    Eye eye(from, cancel); int code = Transcode(from, to, false, false, fn, ctx, cancel, &as);      // los destellos se buscan a la vez que se convierte: no se espera más
+    if (!code && !KindLooks(to, L"video")) {      // alguna gráfica mete relleno en el vídeo, y eso ni la galería ni este programa lo dan por bueno: se repite sin ella
+        Log(L"El vídeo convertido no pasa la revisión; se repite con el procesador"); DeleteFileW(to.c_str()); HRESULT hr = Apart(L"despacio", from, to, false, fn, ctx, cancel, std::clamp(TopFps(), 30, 60), as.w, as.h, as.rate); if (FAILED(hr)) code = 1; else if (!KindLooks(to, L"video")) { Log(L"Tampoco así"); out.reason = L"raro"; eye.End(); return false; }
+    }
+    if (eye.End() == S_FALSE) { out.reason = L"destellos"; return false; } if (code) return false;      // también el ya aligerado: nada se publica sin volver a generarse
+    if (sound) { auto song = base + L".m4a", raw = base + L".voz.m4a"; if (HRESULT hr = Apart(L"calma", SoundPath(name), song, false, nullptr, nullptr, cancel); FAILED(hr)) { DeleteFileW(song.c_str()); KeepSound(SoundPath(name), raw, false, cancel); if (!Exists(raw) || Apart(L"calma", raw, song, false, nullptr, nullptr, cancel) != S_OK) DeleteFileW(song.c_str()); DeleteFileW(raw.c_str()); } else if (hr != S_OK) DeleteFileW(song.c_str()); }
     Com<IMFSourceReader> rd; Com<IMFMediaType> t; PROPVARIANT pv; PropVariantInit(&pv); if (FAILED(MFCreateSourceReaderFromURL(to.c_str(), nullptr, rd.put())) || FAILED(rd->GetNativeMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, t.put()))) return false;
     MFGetAttributeSize(t, MF_MT_FRAME_SIZE, &out.w, &out.h); if (SUCCEEDED(rd->GetPresentationAttribute((DWORD)MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &pv))) out.seconds = UINT(pv.uhVal.QuadPart / 1e7 + .5); return true;
 }
 
+// El sonido se rehace, venga aparte o dentro del propio vídeo.
+static bool SafeSound(const std::wstring& film, const std::wstring& song, HANDLE cancel) {
+    auto to = song + L".bien.m4a"; for (auto& from : {song, film}) { if (!Exists(from)) continue; HRESULT hr = Apart(L"calma", from, to, false, nullptr, nullptr, cancel); if (hr == S_OK && MoveFileExW(to.c_str(), song.c_str(), MOVEFILE_REPLACE_EXISTING)) return true; DeleteFileW(to.c_str()); if (from != film) { DeleteFileW(song.c_str()); continue; } return hr == S_FALSE; }
+    return false;
+}
+// Un vídeo recién bajado de la galería se mira entero antes de ponerlo, por si quien lo subió usara otro programa: sin destellos fuertes y con el volumen a raya.
+int SafeFilm(const std::wstring& film, const std::wstring& song, HANDLE cancel) {
+    Eye eye(film, cancel); bool calm = SafeSound(film, song, cancel); HRESULT hr = eye.End(); return hr == S_FALSE ? FILM_FLASH : hr == S_OK && calm ? FILM_GOOD : FILM_BAD;
+}
+
+// Para las pruebas: prepara un fondo como si se fuera a subir, sin subirlo, y lo revisa como lo revisaría el servidor. 0 bien, 2 no se pudo, 3 tiene destellos, 4 no pasa la revisión.
+int RunClean(const std::wstring& id, const std::wstring& base) {
+    Shared s; if (!ExportClean(id, base, true, s, nullptr, nullptr, nullptr)) { Log(L"Copia limpia de %s: no (%s)", id.c_str(), s.reason.c_str()); return s.reason == L"destellos" ? 3 : s.reason == L"raro" ? 4 : 2; }
+    auto song = base + L".m4a"; return KindLooks(base + KindTail(s.kind), s.kind) && KindLooks(base + L".mini.jpg", L"imagen") && (!Exists(song) || KindLooks(song, L"sonido")) ? 0 : 4;
+}
 int RunImport(const std::wstring& what) {
     wchar_t full[2048] = L""; DWORD fn = GetFullPathNameW(what.c_str(), 2048, full, nullptr); std::wstring src = fn && fn < 2048 ? full : what, e; auto t = GetTickCount64();
     auto id = ImportFile(src, CfgInt(L"bucle", 0) != 0, nullptr, nullptr, nullptr, e);

@@ -28,7 +28,7 @@ bool SignedBy(const std::string& key, const std::wstring& version, const std::st
 }
 static volatile LONG Refused = 0; bool SignRefused() { return Refused != 0; }
 bool SignOn() { return kSigner[0] != 0; }
-bool MayInstall(const std::wstring& version, const std::string& sha, const std::string& signature) {
+bool MayInstall(const std::wstring& version, const std::string& sha, const std::string& signature, bool strict) {
     if (!SignOn() || SignedBy(kSigner, version, sha, signature)) return true;
-    Log(signature.empty() ? L"la versión %s no trae firma" : L"la firma de la versión %s no es buena", version.c_str()); InterlockedExchange(&Refused, kDemand); return !kDemand;
+    Log(signature.empty() ? L"la versión %s no trae firma" : L"la firma de la versión %s no es buena", version.c_str()); InterlockedExchange(&Refused, kDemand); return !kDemand && !strict;
 }

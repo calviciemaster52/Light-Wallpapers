@@ -3,6 +3,7 @@
 // y cada archivo se comprueba con su huella SHA-256 antes de tocar la biblioteca. El único programa que se descarga es el
 // ayudante para vídeos de internet (yt-dlp y Deno), solo si el usuario lo acepta y siempre de la página oficial de cada uno.
 #include "comunidad.h"
+#include "dentro.h"
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <wincrypt.h>
@@ -10,7 +11,7 @@
 #include <cwctype>
 
 static const wchar_t kRepo[] = L"calviciemaster52/Light-Wallpapers-Galeria", kTag[] = L"fondos";
-static const ULONGLONG kMaxFile = 300ull << 20, kMaxUp = 50ull << 20, kMaxSong = 10ull << 20;      // lo que se admite al bajar; lo que se puede subir
+static const ULONGLONG kMaxFile = 300ull << 20, kMaxUp = kGive, kMaxSong = 10ull << 20;      // lo que se admite al bajar; lo que se puede subir
 static const wchar_t kCloud[] = L"galeria.light-wallpapers.workers.dev";      // el servidor de cuentas: su dirección está solo aquí
 
 // Para probar sin internet: FONDO_GALERIA=http://127.0.0.1:puerto y, para el servidor de cuentas, FONDO_SERVIDOR. No admiten ninguna otra dirección.
@@ -71,10 +72,11 @@ static bool Fetch(const std::wstring& url, const std::wstring& to, ULONGLONG siz
 
 // ---------- Carpeta temporal ----------
 static std::wstring TempRoot() { return DataDir() + L"temporal\\"; }
-static std::wstring NewTemp() { CreateDirectoryW(TempRoot().c_str(), nullptr); auto d = TempRoot() + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L"\\"; return CreateDirectoryW(d.c_str(), nullptr) ? d : L""; }
+std::wstring NewTemp() { CreateDirectoryW(TempRoot().c_str(), nullptr); auto d = TempRoot() + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L"\\"; return CreateDirectoryW(d.c_str(), nullptr) ? d : L""; }
 void DropTemp(const std::wstring& file) {      // solo borra dentro de la carpeta temporal propia
     if (file.rfind(TempRoot(), 0) != 0 || file.size() <= TempRoot().size()) return; auto d = file.substr(0, file.find(L'\\', TempRoot().size()) + 1); if (d.size() <= TempRoot().size()) return;
     WIN32_FIND_DATAW f; HANDLE h = FindFirstFileW((d + L"*").c_str(), &f); if (h != INVALID_HANDLE_VALUE) { do if (!(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW((d + f.cFileName).c_str()); while (FindNextFileW(h, &f)); FindClose(h); }
+    if (auto in = d + L"fondos", all = in + L"\\*"; !(GetFileAttributesW(in.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) && (h = FindFirstFileW(all.c_str(), &f)) != INVALID_HANDLE_VALUE) { do if (!(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW((in + L"\\" + f.cFileName).c_str()); while (FindNextFileW(h, &f)); FindClose(h); RemoveDirectoryW(in.c_str()); }      // lo que se trae de la nube
     RemoveDirectoryW(d.c_str()); RemoveDirectoryW(TempRoot().c_str());
 }
 void SweepTemp() {
@@ -88,27 +90,49 @@ static std::wstring FileName(std::wstring s) { for (auto& c : s) if (c < 32 || w
 static const wchar_t kHome[] = L"calviciemaster52/Light-Wallpapers", kFile[] = L"LightWallpapers.exe";
 std::wstring RulesPage() { return L"https://github.com/" + std::wstring(kHome) + L"/blob/main/PRIVACIDAD.md"; }
 static std::wstring OldExe() { return BaseDir() + L"LightWallpapers.anterior.exe"; }
-void DropOld_() { if (Exists(OldExe())) DeleteFileW(OldExe().c_str()); }
+static std::wstring BadExe() { return BaseDir() + L"LightWallpapers.fallida.exe"; }
+void DropOld_() { for (auto& f : {OldExe(), BadExe()}) if (Exists(f)) DeleteFileW(f.c_str()); }
+bool UndoUpdate() {
+    if (!Exists(OldExe()) || !MoveFileExW(ExePath().c_str(), BadExe().c_str(), MOVEFILE_REPLACE_EXISTING)) return false; bool ok = MoveFileExW(OldExe().c_str(), ExePath().c_str(), 0) != 0; if (!ok) MoveFileExW(BadExe().c_str(), ExePath().c_str(), 0); else DeleteFileW(BadExe().c_str()); return ok;
+}
 bool Newer(const std::wstring& a, const wchar_t* b) { int x[2]{}, y[2]{}; swscanf_s(a.c_str(), L"%d.%d", &x[0], &x[1]); swscanf_s(b, L"%d.%d", &y[0], &y[1]); return x[0] != y[0] ? x[0] > y[0] : x[1] > y[1]; }      // 6.10 va después de 6.9
 // Se pregunta a la propia publicación de GitHub, así que nadie tiene que apuntar el número en otro sitio. Cada seis horas como mucho.
 static std::wstring Turn() { return std::to_wstring(Minutes() / 360); }
-bool NewsDue() { return !Trial() && CfgInt(L"avisar", 1) && CfgGet(L"mirado", L"") != Turn(); }
+bool NewsDue() { return !Trial() && (CfgInt(L"avisar", 1) || CfgInt(L"al_dia", 0)) && CfgGet(L"mirado", L"") != Turn(); }
+static bool ByItself(const std::wstring& v);
 int LookNew(bool tell) {
     auto l = Local(); std::string t, c; Reply r; if (!Get(l.empty() ? L"https://api.github.com/repos/" + std::wstring(kHome) + L"/releases/latest" : l + L"/version.json", 4 << 20, true, nullptr, r, nullptr, [&](const BYTE* p, DWORD n, ULONGLONG) { t.append((const char*)p, n); return true; })) return 1;
     for (char k : t) if (k != ' ') c += k; static const std::string tag = "\"tag_name\":\"v"; auto at = c.find(tag); if (at == c.npos) return 1; at += tag.size(); auto v = c.substr(at, c.find('"', at) - at); if (v.empty() || v.size() > 8 || v.find_first_not_of("0123456789.") != v.npos) return 1;
-    auto w = Wide(v); CfgSet(L"mirado", Turn()); CfgSet(L"nueva", w); if (!Newer(w) || CfgGet(L"avisada", L"") == w) return 0;
+    auto w = Wide(v); CfgSet(L"mirado", Turn()); CfgSet(L"nueva", w); if (!Newer(w) || (tell && ByItself(w)) || !CfgInt(L"avisar", 1) || CfgGet(L"avisada", L"") == w) return 0;
     CfgSet(L"avisada", w); if (HWND h = tell ? FindWindowW(HOST_CLASS, nullptr) : nullptr) PostMessageW(h, WMA_NEWS, 0, 0); return 0;
 }
-bool GetUpdate(const std::wstring& v, ProgressFn fn, void* ctx, HANDLE cancel) {
-    if (v.empty() || v.size() > 8 || v.find_first_not_of(L"0123456789.") != v.npos) return false; auto l = Local(); std::string t, c; Reply r; if (fn) fn(STEP_DOWNLOAD, ctx);
-    if (!Get(l.empty() ? L"https://api.github.com/repos/" + std::wstring(kHome) + L"/releases/tags/v" + v : l + L"/version.json", 4 << 20, true, cancel, r, nullptr, [&](const BYTE* p, DWORD n, ULONGLONG) { t.append((const char*)p, n); return true; })) return false;
-    for (size_t k = 0; k < t.size(); k++) if (t[k] != ' ' || !k || t[k - 1] != ':') c += t[k]; auto at = c.find("\"name\":\"" + Utf8(kFile) + "\""); if (at == c.npos) return false;
-    auto z = c.find("\"size\":", at), d = c.find("\"digest\":\"sha256:", at); if (z == c.npos || d == c.npos || d + 82 > c.size()) return false; ULONGLONG size = _strtoui64(c.c_str() + z + 7, nullptr, 10); auto sha = c.substr(d + 17, 64); if (!size || size > 60 << 20 || sha.find_first_not_of("0123456789abcdef") != sha.npos) return false;
-    auto dir = NewTemp(), got = dir + kFile, to = ExePath(); if (dir.empty()) return false; bool ok = Fetch(l.empty() ? L"https://github.com/" + std::wstring(kHome) + L"/releases/download/v" + v + L"/" + kFile : l + L"/" + kFile, got, size, sha, fn, ctx, cancel);
-    if (ok && SignOn()) { static const std::string tag = "lw-firma:"; auto f = c.find(tag); ok = MayInstall(v, sha, f == c.npos ? "" : c.substr(f + tag.size(), 128)); }      // la firma va escondida en las notas de la versión: así se publica un solo archivo
-    if (ok) { DWORD no = 0, n = GetFileVersionInfoSizeW(got.c_str(), &no); std::vector<BYTE> b(n + 1); VS_FIXEDFILEINFO* f = nullptr; UINT m = 0; ok = n && GetFileVersionInfoW(got.c_str(), 0, n, b.data()) && VerQueryValueW(b.data(), L"\\", (void**)&f, &m) && f && std::to_wstring(HIWORD(f->dwFileVersionMS)) + L"." + std::to_wstring(LOWORD(f->dwFileVersionMS)) == v; }      // que sea de verdad la que se esperaba
-    if (ok) { DropOld_(); ok = PutProgram(got, to, OldExe()); if (!ok) Log(L"Actualizar: no se pudo poner la versión nueva, error %lu", GetLastError()); }
-    DropTemp(dir + L"x"); return ok;
+static bool Busy_() { return OpenWindow_(PANEL_CLASS) || OpenWindow_(CREATOR_CLASS); }
+int GetUpdate(const std::wstring& v, ProgressFn fn, void* ctx, HANDLE cancel, std::wstring& moved, bool alone) {
+    auto gone = [&](int why) { if (cancel && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0) return int(UP_STOPPED); Log(L"Actualizar: no se ha podido poner la %s (motivo %d)", v.c_str(), why); return why; };
+    if (v.empty() || v.size() > 8 || v.find_first_not_of(L"0123456789.") != v.npos) return gone(UP_BAD); auto l = Local(); std::string t, c; bool told = false; if (fn) fn(STEP_DOWNLOAD, ctx);
+    for (int k = 0; k < 3 && !told; k++) {      // una wifi que se acaba de despertar falla a la primera
+        if (k && (cancel ? WaitForSingleObject(cancel, 1500 * k) == WAIT_OBJECT_0 : (Sleep(1500 * k), false))) break; t.clear(); Reply r;
+        told = Get(l.empty() ? L"https://api.github.com/repos/" + std::wstring(kHome) + L"/releases/tags/v" + v : l + L"/version.json", 4 << 20, true, cancel, r, nullptr, [&](const BYTE* p, DWORD n, ULONGLONG) { t.append((const char*)p, n); return true; });
+    } if (!told) return gone(UP_NET);
+    for (size_t k = 0; k < t.size(); k++) if (t[k] != ' ' || !k || t[k - 1] != ':') c += t[k]; auto at = c.find("\"name\":\"" + Utf8(kFile) + "\""); if (at == c.npos) return gone(UP_BAD);
+    auto z = c.find("\"size\":", at), d = c.find("\"digest\":\"sha256:", at); if (z == c.npos || d == c.npos || d + 82 > c.size()) return gone(UP_BAD); ULONGLONG size = _strtoui64(c.c_str() + z + 7, nullptr, 10); auto sha = c.substr(d + 17, 64); if (!size || size > 60 << 20 || sha.find_first_not_of("0123456789abcdef") != sha.npos) return gone(UP_BAD);
+    if (ULARGE_INTEGER room{}; GetDiskFreeSpaceExW(DataDir().c_str(), &room, nullptr, nullptr) && room.QuadPart < size * 3) return gone(UP_SPACE);
+    auto dir = NewTemp(), got = dir + kFile, to = ExePath(); if (dir.empty()) return gone(UP_PLACE); bool whole = false; int why = UP_OK;
+    if (!Fetch(l.empty() ? L"https://github.com/" + std::wstring(kHome) + L"/releases/download/v" + v + L"/" + kFile : l + L"/" + kFile, got, size, sha, [](int p, void* x) { auto& q = *(std::pair<bool*, std::pair<ProgressFn, void*>>*)x; if (p >= 100) *q.first = true; if (q.second.first) q.second.first(p, q.second.second); }, std::make_unique<std::pair<bool*, std::pair<ProgressFn, void*>>>(&whole, std::pair{fn, ctx}).get(), cancel)) why = whole ? UP_BAD : UP_NET;      // entero pero con otra huella no es la conexión
+    if (!why && SignOn()) { static const std::string tag = "lw-firma:"; auto f = c.find(tag); if (!MayInstall(v, sha, f == c.npos ? "" : c.substr(f + tag.size(), 128), alone)) why = UP_SIGN; }      // la firma va escondida en las notas de la versión: así se publica un solo archivo
+    if (!why) { DWORD no = 0, n = GetFileVersionInfoSizeW(got.c_str(), &no); std::vector<BYTE> b(n + 1); VS_FIXEDFILEINFO* f = nullptr; UINT m = 0; if (!n || !GetFileVersionInfoW(got.c_str(), 0, n, b.data()) || !VerQueryValueW(b.data(), L"\\", (void**)&f, &m) || !f || std::to_wstring(HIWORD(f->dwFileVersionMS)) + L"." + std::to_wstring(LOWORD(f->dwFileVersionMS)) != v) why = UP_BAD; }      // que sea de verdad la que se esperaba
+    if (!why && ((cancel && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0) || (alone && Busy_()))) why = UP_STOPPED;
+    if (!why) { DropOld_(); if (!PutProgram(got, to, OldExe())) { auto e = GetLastError(); Log(L"Actualizar: no se pudo poner la versión nueva, error %lu", e); if (e == ERROR_ACCESS_DENIED && !alone && !Installed()) { moved = got; return UP_MOVED; } why = UP_PLACE; } }
+    DropTemp(dir + L"x"); return why == UP_STOPPED ? why : why ? gone(why) : UP_OK;
+}
+// Sola: solo si así se ha pedido, sin ninguna ventana del programa abierta y con la firma del autor. Si la nueva no arranca, vuelve la de antes y no se insiste.
+static bool ByItself(const std::wstring& v) {
+#ifdef PRIVADO
+    return false;      // esa copia lleva cosas que la publicada no tiene
+#endif
+    std::wstring no; if (!CfgInt(L"al_dia", 0) || CfgGet(L"fallida", L"") == v || Busy_() || GetUpdate(v, nullptr, nullptr, nullptr, no, true) != UP_OK) return false;
+    CfgSet(L"recien", APP_VERSION); DWORD code = 1; if (HANDLE h = Launch(L"--actualizado callado")) { if (WaitForSingleObject(h, 60000) == WAIT_OBJECT_0) GetExitCodeProcess(h, &code); else { TerminateProcess(h, 1); WaitForSingleObject(h, 3000); } CloseHandle(h); } if (!code) return true;
+    Log(L"Actualizar: la %s no ha arrancado (0x%08lX)", v.c_str(), code); UndoUpdate(); CfgSet(L"recien", L""); CfgSet(L"fallida", v); if (!FindWindowW(HOST_CLASS, nullptr)) if (HANDLE h = Launch(L"--silencio")) CloseHandle(h); return false;
 }
 
 int RunSigned(const std::wstring& file, const std::wstring& signature, const std::wstring& version, const std::wstring& key) {
@@ -214,9 +238,11 @@ bool GalleryIndex(std::vector<Shared>& out, std::wstring& newer) {
     for (size_t i = 0; i < t.size() && out.size() < 3000;) { auto e = std::min(t.find('\n', i), t.size()); auto l = t.substr(i, e - i); i = e + 1; if (!l.empty() && l.back() == '\r') l.pop_back(); if (l.rfind("#version\t", 0) == 0) { newer = Clean(Wide(l.substr(9)), 8); continue; } Shared s; if (Parse(l, s)) out.push_back(std::move(s)); }
     std::reverse(out.begin(), out.end()); return true;      // los últimos, primero
 }
+// ¿Es de verdad lo que dice ser? Se recorre entero, byte a byte, antes de que lo abra Windows: las reglas están en dentro.h y son las mismas que las del servidor.
 static bool Looks(const std::wstring& f, const std::wstring& kind) {
-    BYTE b[12]{}; DWORD n = 0; HANDLE h = CreateFileW(f.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr); if (h == INVALID_HANDLE_VALUE) return false; bool ok = ReadFile(h, b, 12, &n, nullptr) && n == 12; CloseHandle(h);
-    return ok && (kind == L"video" ? !memcmp(b + 4, "ftyp", 4) : kind == L"creado" ? !memcmp(b, "LWCREA1\n", 8) : b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF);
+    HANDLE h = CreateFileW(f.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr); if (h == INVALID_HANDLE_VALUE) return false; LARGE_INTEGER n{}; bool ok = false; dentro::Made m; auto what = kind == L"video" ? dentro::VIDEO : kind == L"sonido" ? dentro::SONG : kind == L"creado" ? dentro::CREATION : dentro::PICTURE;
+    if (GetFileSizeEx(h, &n) && n.QuadPart > 0 && n.QuadPart <= LONGLONG(kMaxFile)) if (HANDLE map = CreateFileMappingW(h, nullptr, PAGE_READONLY, 0, 0, nullptr)) { if (auto p = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0)) { ok = dentro::Good(p, size_t(n.QuadPart), what, m); UnmapViewOfFile(p); } CloseHandle(map); }
+    CloseHandle(h); return ok;
 }
 std::wstring GalleryThumb(const Shared& s) {
     auto to = Cache() + s.id + L"-" + Wide(s.thumbSha.substr(0, 8)) + L".jpg"; if (SizeOf(to) == s.thumbBytes) return to;      // una que se quedó a medias al cerrar la ventana se vuelve a pedir
@@ -229,11 +255,10 @@ void GalleryCounts(std::vector<Shared>& all) {      // GitHub ya lleva la cuenta
     std::string c; for (size_t k = 0; k < t.size(); k++) if (t[k] != ' ' || !k || t[k - 1] != ':') c += t[k]; t.swap(c);
     for (auto& s : all) { auto at = t.find("\"name\":\"" + Utf8(s.id + Tail(s.kind)) + "\""); if (at == t.npos) continue; at = t.find("\"download_count\":", at); if (at != t.npos) s.used = atoi(t.c_str() + at + 17); }
 }
-// ¿Es de verdad lo que dice ser? Se mira por dentro, no por el nombre.
 std::wstring GalleryGet(const Shared& s, ProgressFn fn, void* ctx, HANDLE cancel, std::wstring& error) {
     auto dir = NewTemp(), file = dir + FileName(s.title) + Tail(s.kind); Call c{L"GET", L"", s.state.empty() ? "" : CloudToken()}; auto call = s.net ? &c : nullptr; bool ok = !dir.empty() && Fetch(s.net ? Cloud(L"/v1/fondos/" + s.id + L"/archivo") : Asset(s.id + Tail(s.kind)), file, s.bytes, s.sha, fn, ctx, cancel, call) && Looks(file, s.kind);
-    if (ok && s.soundBytes) Fetch(s.net ? Cloud(L"/v1/fondos/" + s.id + L"/sonido") : Asset(s.id + L".m4a"), dir + FileName(s.title) + L".m4a", s.soundBytes, s.soundSha, nullptr, nullptr, cancel, call); if (auto song = dir + FileName(s.title) + L".m4a"; ok && s.soundBytes && !Looks(song, L"video")) DeleteFileW(song.c_str()); if (ok) return file;
-    error = cancel && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0 ? Tr(L"Cancelado.", L"Cancelled.") : Tr(L"No se pudo descargar, o el archivo no era el esperado. No se ha guardado nada.", L"It could not be downloaded, or the file was not the expected one. Nothing was saved."); DropTemp(dir + L"x"); return L"";
+    if (ok && s.soundBytes) Fetch(s.net ? Cloud(L"/v1/fondos/" + s.id + L"/sonido") : Asset(s.id + L".m4a"), dir + FileName(s.title) + L".m4a", s.soundBytes, s.soundSha, nullptr, nullptr, cancel, call); auto song = dir + FileName(s.title) + L".m4a"; if (ok && s.soundBytes && !Looks(song, L"sonido")) DeleteFileW(song.c_str()); int seen = FILM_GOOD; if (ok && s.kind == L"video") { if (fn) fn(STEP_CHECK, ctx); ok = (seen = SafeFilm(file, song, cancel)) == FILM_GOOD; } if (ok) return file;
+    error = cancel && WaitForSingleObject(cancel, 0) == WAIT_OBJECT_0 ? Tr(L"Cancelado.", L"Cancelled.") : seen == FILM_FLASH ? Tr(L"Ese vídeo tiene destellos fuertes y rápidos, que pueden hacer daño a algunas personas, así que no se ha guardado.", L"That video has strong, fast flashes that can harm some people, so it was not saved.") : Tr(L"No se pudo descargar, o el archivo no era el esperado. No se ha guardado nada.", L"It could not be downloaded, or the file was not the expected one. Nothing was saved."); DropTemp(dir + L"x"); return L"";
 }
 
 // ---------- Servidor de cuentas ----------
@@ -245,8 +270,8 @@ bool CloudFetch(const std::wstring& path, const std::wstring& to, ULONGLONG size
 std::wstring CloudReady(const Upload& u, Shared& s, ProgressFn fn, void* ctx, HANDLE cancel, std::wstring& error) {
     if (fn) fn(STEP_CLEAN, ctx); auto dir = NewTemp(), base = dir + L"x"; auto fail = [&](const wchar_t* e) { error = Halted(cancel) ? Tr(L"Cancelado.", L"Cancelled.") : e; DropTemp(base); return std::wstring(); }; if (dir.empty()) return fail(Tr(L"No hay sitio para preparar la copia.", L"No room to prepare the copy."));
     s = {}; s.title = Clean(u.title, 60); s.tag = u.tag; s.license = u.license; if (s.title.empty()) return fail(Tr(L"Ponle un título.", L"Give it a title."));
-    if (!ExportClean(u.id, base, u.sound, s, fn, ctx, cancel)) return fail(Tr(L"No se pudo preparar una copia limpia de ese fondo.", L"A clean copy of that wallpaper could not be prepared."));
-    auto ext = Tail(s.kind); if (!Looks(base + ext, s.kind) || !Looks(base + L".mini.jpg", L"imagen")) return fail(Tr(L"Ese fondo no es lo que parece por dentro, así que no se sube.", L"That wallpaper is not what it seems inside, so it is not uploaded."));
+    if (!ExportClean(u.id, base, u.sound, s, fn, ctx, cancel)) return fail(s.reason == L"largo" ? Tr(L"Ese vídeo dura demasiado para subirlo. El máximo son tres minutos.", L"That video is too long to upload. The limit is three minutes.") : s.reason == L"destellos" ? Tr(L"Ese vídeo tiene destellos fuertes y rápidos, que pueden hacer daño a algunas personas, así que no se puede subir.", L"That video has strong, fast flashes that can harm some people, so it can't be uploaded.") : s.reason == L"raro" ? Tr(L"Este PC no consigue dejar ese vídeo como lo pide la galería. Prueba con otro.", L"This PC can't turn that video into what the gallery needs. Try another.") : Tr(L"No se pudo preparar una copia limpia de ese fondo.", L"A clean copy of that wallpaper could not be prepared."));
+    auto ext = Tail(s.kind); if (!Looks(base + ext, s.kind) || !Looks(base + L".mini.jpg", L"imagen") || (Exists(base + L".m4a") && !Looks(base + L".m4a", L"sonido"))) return fail(Tr(L"Ese fondo no es lo que parece por dentro, así que no se sube.", L"That wallpaper is not what it seems inside, so it is not uploaded."));
     s.bytes = SizeOf(base + ext); s.sha = HashOf(base + ext); s.thumbBytes = SizeOf(base + L".mini.jpg"); s.thumbSha = HashOf(base + L".mini.jpg"); if (Exists(base + L".m4a")) { s.soundBytes = SizeOf(base + L".m4a"); s.soundSha = HashOf(base + L".m4a"); }
     if (s.bytes > kMaxUp) return fail(Tr(L"Pesa demasiado para subirlo: el máximo son 50 MB. Prueba con un vídeo más corto.", L"Too large to upload: the limit is 50 MB. Try a shorter video.")); if (s.soundBytes > kMaxSong) return fail(Tr(L"Su sonido pesa demasiado. Súbelo sin sonido.", L"Its sound is too large. Upload it without sound."));
     if (s.thumbBytes >= 400000) return fail(Tr(L"Su miniatura pesa demasiado.", L"Its thumbnail is too large.")); return base;

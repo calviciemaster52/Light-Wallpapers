@@ -244,12 +244,15 @@ void SetAutostart(bool on) {
 static std::wstring RunExe() { wchar_t b[2048] = L""; DWORD n = sizeof b; RegGetValueW(HKEY_CURRENT_USER, kRun, kValue, RRF_RT_REG_SZ, nullptr, b, &n); std::wstring s = b; if (s.empty() || s[0] != L'"') return s; return s.substr(1, s.find(L'"', 1) - 1); }
 static bool Mine(const std::wstring& exe) { return !_wcsicmp(exe.c_str(), ExePath().c_str()); }
 bool StaleAutostart() { auto was = CfgGet(L"inicio", L""); if (Listed()) { auto run = RunExe(); return Mine(run) ? was != L"lista" : !Exists(run); } return !was.empty() && was != L"lista" && !Mine(was) && !Exists(was); }
-// ¿Lo que se abre al iniciar sesión es esta misma copia? Lo dice Windows, aunque se hayan perdido los ajustes.
-bool StartsHere() {
-    if (!Trial() && Mine(RunExe())) return true; Com<ITaskFolder> f; Com<IRegisteredTask> t; Com<ITaskDefinition> d; Com<IActionCollection> c; Com<IAction> a; Com<IExecAction> e; BSTR p = nullptr;
-    if (!Tasks(f) || FAILED(f->GetTask(Text_(TaskName()), t.put())) || FAILED(t->get_Definition(d.put())) || FAILED(d->get_Actions(c.put())) || FAILED(c->get_Item(1, a.put())) || FAILED(a->QueryInterface(IID_PPV_ARGS(e.put()))) || FAILED(e->get_Path(&p)) || !p) return false;
-    bool mine = Mine(p); SysFreeString(p); return mine;
+static std::wstring TaskExe() {
+    Com<ITaskFolder> f; Com<IRegisteredTask> t; Com<ITaskDefinition> d; Com<IActionCollection> c; Com<IAction> a; Com<IExecAction> e; BSTR p = nullptr;
+    if (!Tasks(f) || FAILED(f->GetTask(Text_(TaskName()), t.put())) || FAILED(t->get_Definition(d.put())) || FAILED(d->get_Actions(c.put())) || FAILED(c->get_Item(1, a.put())) || FAILED(a->QueryInterface(IID_PPV_ARGS(e.put()))) || FAILED(e->get_Path(&p)) || !p) return L"";
+    std::wstring r = p; SysFreeString(p); return r;
 }
+// ¿Lo que se abre al iniciar sesión es esta misma copia? Lo dice Windows, aunque se hayan perdido los ajustes.
+bool StartsHere() { return (!Trial() && Mine(RunExe())) || Mine(TaskExe()); }
+// A qué copias del programa llevan el arranque, el clic derecho y el salvapantallas de este usuario.
+std::vector<std::wstring> LinkedExes() { return {TaskExe(), RunExe(), ContextExe(), DeskGet(L"SCRNSAVE.EXE")}; }
 int RunFix() { LowImpact(); if (Autostart()) SetAutostart(true); else CfgSet(L"inicio", L""); return 0; }
 static bool HasRare();
 // Si se ha movido el programa de carpeta, lo demás sigue funcionando.

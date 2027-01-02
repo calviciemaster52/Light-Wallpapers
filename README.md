@@ -6,7 +6,7 @@
 
 ### [⬇ Descargar para Windows](https://github.com/calviciemaster52/Light-Wallpapers/releases/latest/download/LightWallpapers.exe)
 
-Un solo archivo de 4 MB · Gratis · Windows 10 y 11 · Sin permisos de administrador
+Un solo archivo pequeño · Gratis · Windows 10 y 11 · Sin permisos de administrador
 
 [Guía rápida](#guía-rápida) · [Preguntas](#preguntas) · [English](#english)
 
@@ -32,11 +32,11 @@ Haz clic derecho en cualquier vídeo, GIF o imagen de tu PC y elige **Abrir con 
 
 ## Cambia cualquier fondo
 
-En **Personalizar** retocas cualquier vídeo, imagen o escena que ya tengas, viéndolo en directo. El original no se toca y todo se puede deshacer:
+En **Personalizar** retocas cualquier vídeo, imagen o escena que ya tengas, viéndolo en directo. El original no se toca y todo se puede deshacer. En «Fácil» tienes 18 estilos de un clic; en las demás pestañas, todo lo demás:
 
 - Voltear, girar, acercar, mover, y elegir el color que queda alrededor.
 - Brillo, contraste, tono y ambientes de un clic: cine, dos tintas, de día a noche, sepia…
-- 95 efectos que se apilan: desenfoques, luz, deformaciones, cómic, óleo, cinta de vídeo, tele de tubo, gotas en el cristal…
+- 108 efectos que se apilan: desenfoques, luz, deformaciones, cómic, óleo, cinta de vídeo, tele de tubo, gotas en el cristal…
 - Reloj, texto, nieve, lluvia, chispas, barras de música y más cosas encima.
 
 ## ¿Vienes de Wallpaper Engine o de Lively?
@@ -47,15 +47,15 @@ No empiezas de cero. Si tienes uno de los dos, el programa encuentra tus vídeos
 
 ![Light Creator: un fondo hecho por capas](docs/crear.png)
 
-**Light Creator** se abre en su propia ventana y funciona como un editor de imagen que además se mueve:
+**Light Creator** se abre en su propia ventana y funciona como un editor de imagen que además se mueve. La primera vez sale en **modo fácil**: respondes a tres preguntas y tienes un fondo completo. «Mejorar solo» le da un repaso, «Otras versiones» te enseña más para elegir, y a tus fotos les puedes cambiar la luz, el color y la forma con unos pocos mandos. Cuando quieras más, pulsa **Completo**:
 
 - **Capas** con 16 modos de fusión, máscaras (también pintadas a mano), grupos y recorte.
-- **34 generadores** que se dibujan en directo: nebulosa, planeta, mar, fuego, rejilla retro, lluvia de código, lámpara de lava…
-- **Partículas** a medida, **formas**, **objetos 3D**, textos con cualquier letra de tu PC, reloj, fecha y datos del equipo.
+- **39 fondos animados** que se dibujan en directo: nebulosa, planeta, mar, fuego, rejilla retro, lluvia de código, lámpara de lava…
+- **Partículas** a medida, **formas**, **objetos 3D** (los de dentro o los tuyos: GLB, glTF, VRM, FBX, OBJ, STL, 3MF, PLY, VOX y OFF), textos con cualquier letra de tu PC, reloj, fecha y datos del equipo.
 - **Recorridos:** eliges una capa, dibujas con el ratón por dónde quieres que se mueva y lo repite en bucle.
 - **Animación por fotogramas clave** en cualquier propiedad, y fórmulas sencillas para seguir a la música, al ratón o a la hora.
 - **Zonas vivas:** marcas un trozo de tu foto y se mueve como agua, pelo o tela, calor o corriente.
-- Treinta ideas para empezar, y `Ctrl+K` para encontrar cualquier cosa.
+- Cuarenta y cinco ideas para empezar, y `Ctrl+K` para encontrar cualquier cosa.
 
 Un fondo creado es un solo archivo pequeño, sin código dentro, que puedes guardar, pasar a un amigo o compartir en la galería.
 
@@ -78,9 +78,10 @@ Un fondo creado es un solo archivo pequeño, sin código dentro, que puedes guar
 - **Admite enlaces.** Pega la dirección de un vídeo o una imagen. Para YouTube y otras páginas usa [yt-dlp](https://github.com/yt-dlp/yt-dlp), que te ofrece descargar de su página oficial la primera vez.
 - **No recorta.** Si un fondo no tiene la forma de tu pantalla, se ve entero y los lados se rellenan con él mismo difuminado. ¿Prefieres llenar la pantalla o franjas negras? En «Pantallas» → «Encuadre».
 - **Se mueve con la música.** Las escenas reaccionan a lo que suena en el PC y, si quieres, aparecen barras de sonido. No usa el micrófono. Se apaga con un clic.
-- **Se actualiza con un botón.** Te avisa una vez cuando sale una versión y se pone sola si pulsas «Actualizar». También en Ajustes → «Actualizaciones». Comprueba la huella de la descarga antes de tocar nada y conserva tus fondos y ajustes.
+- **Se actualiza con un botón.** Te avisa una vez cuando sale una versión y se pone sola si pulsas «Actualizar»: se reinicia y vuelve a donde estabas. Si la nueva no arranca, recupera la anterior. También en Ajustes → «Actualizaciones». Comprueba la huella de la descarga antes de tocar nada y conserva tus fondos y ajustes.
 - **El sonido de tus vídeos, si quieres.** Pegado a la imagen y con el bucle sin cortes. Un solo interruptor para toda la app, que siempre dice la verdad: si suena, o por qué no. Calla solo cuando suena otra cosa.
-- **Tiene una galería.** Los fondos de la casa vienen dentro y se ponen con un clic, sin internet. Los que comparte la gente tienen 17 categorías y filtros por tipo, 4K, sonido o los que aún no tienes. Busca por nombre o por autor, ordena por los más votados y descarga varios a la vez; lo que baja se puede parar cuando quieras. Con una cuenta gratuita, sin correo ni teléfono, también puedes subir los tuyos, votar, dejar reseñas y denunciar.
+- **Tiene una galería.** Los fondos de la casa vienen dentro y se ponen con un clic, sin internet. Los que comparte la gente tienen 17 categorías y filtros por tipo, calidad, sonido, creador o los que aún no tienes. Busca por nombre o por autor, ordena por los más votados y descarga varios a la vez; lo que baja se puede parar cuando quieras. Con una cuenta gratuita, sin correo ni teléfono, también puedes subir los tuyos, votar, dejar reseñas y denunciar.
+- **Tus fondos en la nube, si quieres.** Con tu cuenta, tus ajustes y los fondos que has añadido se guardan solos, hasta 50 MB, para tenerlos en otro PC. Se cifran en el tuyo antes de salir. Viene apagado.
 - **Entiende tus pantallas.** El mismo fondo en todas, uno distinto en cada una o uno repartido entre todas, a la par o con desfase.
 - **Trae cinco escenas:** Mar de puntos, Esfera, Lluvia de noche, Cosmos y Aurora. Se dibujan en directo, no son vídeos, y siguen un poco al ratón.
 - **Se ajusta a ti.** Color, fondo y cuadrícula de la propia ventana, un fondo de día y otro de noche, programas con los que parar, atajos de teclado y salvapantallas.
@@ -144,10 +145,10 @@ Sí. Pasa con los programas que no llevan una firma de pago. Pulsa «Más inform
 MP4, MKV, WebM, MOV, AVI, WMV, MPG, TS, GIF, WebP, AVIF, JPG, PNG y otros. Algunos dependen de los códecs de tu Windows. Para los más raros, como FLV o ProRes, te ofrece instalar [FFmpeg](https://ffmpeg.org), que es gratis.
 
 **¿Envía algo a internet?**
-No envía nada tuyo. Solo se conecta cuando abres la galería, «Acerca de» o «Actualizaciones», cuando pegas un enlace, al actualizarlo o si aceptas instalar FFmpeg o yt-dlp. También mira en GitHub, unas pocas veces al día, si hay versión nueva; se apaga en Ajustes → «Actualizaciones». No hay anuncios ni estadísticas. La cuenta es opcional y solo sirve para subir, votar y opinar: [qué se guarda y qué no](PRIVACIDAD.md).
+No envía nada tuyo sin que se lo pidas. Solo se conecta cuando abres la galería, «Acerca de» o «Actualizaciones», cuando pegas un enlace, al actualizarlo o si aceptas instalar FFmpeg o yt-dlp. También mira en GitHub, unas pocas veces al día, si hay versión nueva; se apaga en Ajustes → «Actualizaciones». No hay anuncios ni estadísticas. La cuenta es opcional: sirve para subir, votar, opinar y, si lo enciendes, guardar tus fondos y ajustes en la nube, cifrados en tu PC. Aquí está [qué se guarda y qué no](PRIVACIDAD.md).
 
 **¿Es segura la galería?**
-Solo admite vídeos, imágenes y creaciones del editor, que son datos y nunca programas. Al subir, el programa no envía tu archivo: lo vuelve a generar desde cero, así que lo que hubiera escondido dentro se queda fuera. Al descargar se comprueba su huella y que por dentro sea de verdad lo que dice ser; si no, se descarta sin abrirlo. El primer fondo de cada cuenta lo revisa una persona antes de publicarse. Si ves algo que no debería estar, clic derecho → «Denunciar».
+Solo admite vídeos, imágenes y creaciones del editor, que son datos y nunca programas. Al subir, el programa no envía tu archivo: lo vuelve a generar desde cero, así que lo que hubiera escondido dentro se queda fuera. Al descargar se comprueba su huella y que por dentro sea de verdad lo que dice ser; si no, se descarta sin abrirlo. Antes de publicarse, cada fondo pasa unos filtros automáticos contra archivos peligrosos, imágenes indebidas, textos ofensivos, destellos y sonido demasiado alto. Ningún filtro es perfecto: si ves algo que no debería estar, clic derecho → «Denunciar».
 
 **¿Puedo descargar cualquier vídeo de YouTube?**
 Úsalo con vídeos tuyos o que tengas permiso para descargar. El límite es de 500 MB, sin tope de duración. A veces YouTube bloquea durante un rato las descargas de una conexión o pide iniciar sesión: el programa te lo dice tal cual y no intenta saltárselo. Prueba más tarde, o descarga el vídeo por tu cuenta y arrástralo.
@@ -204,7 +205,7 @@ El programa aparece en `dist`. GitHub lo compila y lo prueba en un Windows limpi
 
 **Animated wallpapers for Windows that your PC won't notice.** One free file, no account, no ads.
 
-1. Download **[LightWallpapers.exe](https://github.com/calviciemaster52/Light-Wallpapers/releases/latest/download/LightWallpapers.exe)** (4 MB).
+1. Download **[LightWallpapers.exe](https://github.com/calviciemaster52/Light-Wallpapers/releases/latest/download/LightWallpapers.exe)** (one small file).
 2. Open it and press **Install**, or use it without installing. No administrator rights needed. If Windows warns you, choose "More info" → "Run anyway": the app has no paid signature.
 3. Click a wallpaper, or right-click any video on your PC → Open with → Light Wallpapers.
 
@@ -213,7 +214,7 @@ El programa aparece en `dist`. GitHub lo compila y lo prueba en un Windows limpi
 - **Barely uses your PC.** Around 0.15 % CPU and 5 to 15 MB of memory in use at 1080p, 30 fps. It pauses behind windows and closes its player for games, full-screen video and battery power.
 - **Coming from Wallpaper Engine or Lively?** It finds your videos and pictures and brings them in with one click. From engine scenes it takes the main picture or video, which you can then animate. Web pages and programs only work in their own app.
 - **Customise** any wallpaper without touching the original: flip, zoom, colours, stackable effects, a clock, snow, or the song that is playing.
-- **Light Creator**, a full editor in its own window: layers, blend modes, masks, live generators, particles, 3D objects, keyframes and simple formulas.
+- **Light Creator**, a full editor in its own window. It opens in easy mode: answer three questions and get a finished wallpaper. Switch to the complete editor for layers, blend modes, masks, live generators, particles, 3D objects (yours too: GLB, glTF, VRM, FBX, OBJ, STL, 3MF, PLY, VOX, OFF), keyframes and simple formulas.
 - **Playlists, day and night, profiles and per-app rules.** Each monitor can have its own wallpaper, frame rate, speed and framing.
 - **Sound in sync**, scenes that react to music (never the microphone), and it goes quiet when something else plays.
 - **Make the app yours.** Twelve one-click styles, light mode, your own colours and moving backdrops, in Settings → Appearance.
@@ -223,7 +224,7 @@ El programa aparece en `dist`. GitHub lo compila y lo prueba en un Windows limpi
 **Questions**
 
 - *Is the Windows warning normal?* Yes, for apps without a paid signature. The code is here and you can build it yourself. Only download it from this page: the app itself checks that every new version is the one published here.
-- *Does it send anything?* No ads or statistics. An account is optional and only needed to upload, vote and review in the gallery; it asks for no email or phone ([what is stored](PRIVACIDAD.md), in Spanish). It only goes online for the gallery, links you paste, the free helpers (yt-dlp, FFmpeg) if you accept them, and to check GitHub for a new version a few times a day, which you can turn off in Settings → Updates.
+- *Does it send anything?* No ads or statistics. An account is optional: it lets you upload, vote, review and, if you turn it on, keep your wallpapers and settings in the cloud, encrypted on your PC. It asks for no email or phone ([what is stored](PRIVACIDAD.md), in Spanish). It only goes online for the gallery, links you paste, the free helpers (yt-dlp, FFmpeg) if you accept them, and to check GitHub for a new version a few times a day, which you can turn off in Settings → Updates.
 - *Where is everything?* The app in `%LOCALAPPDATA%\Programs\Light Wallpapers`, your wallpapers in `%LOCALAPPDATA%\Light Wallpapers`. Uninstall from Windows Settings → Apps.
 
 The app is in English on any PC that isn't set to Spanish. Requires 64-bit Windows 10 or 11. Tried it with several monitors? [Tell me how it went](https://github.com/calviciemaster52/Light-Wallpapers/issues).

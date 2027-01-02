@@ -112,7 +112,7 @@ struct Reader {
         for (auto& o : op) if (Sign(o.s)) { int kd = t.n[a].kind; if (kd != N_VAR && kd != N_INDEX && kd != N_PROP) { Bad(l, S2(L"A eso no se le puede dar un valor", L"That can't be given a value")); return a; } int e = Expr(); if (o.k) e = Add(o.k, l, {a, e}); End(); return Add(N_SET, l, {a, e}); }
         End(); if (!stop() && t.n[a].kind != N_CALL) Bad(l, S2(L"Esta línea no hace nada: ¿falta un «=»?", L"This line does nothing: is an «=» missing?")); return Add(N_DO, l, {a});
     }
-    bool Number(double& n) { bool neg = Sign("-"); if (Now().k != K_NUM) { Bad(Line(), S2(L"Aquí va un número", L"A number goes here")); return false; } n = neg ? -Now().n : Now().n; at++; return true; }
+    bool Number(double& n) { bool neg = Sign("-"); if (Now().k != K_NUM) { Bad(Line(), S2(L"Aquí va un número", L"A number goes here")); return false; } n = neg ? -Now().n : Now().n; if (!std::isfinite(float(n))) { Bad(Line(), S2(L"Ese número es demasiado grande", L"That number is too large")); return false; } at++; return true; }
     void Top() {
         std::vector<int> all; for (;;) {
             Lines(); if (stop() || Now().k == K_END) break; int l = Line();

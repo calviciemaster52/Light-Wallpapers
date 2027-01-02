@@ -1,6 +1,7 @@
 // Panel: elegir fondo y ajustar el escritorio. Es un proceso aparte: al cerrarlo no queda nada en memoria.
 #include "common.h"
 #include "comunidad.h"
+#include <set>
 #include <thread>
 #include <windowsx.h>
 #include <d3d11.h>
@@ -51,7 +52,7 @@ static struct {
     std::wstring tuning; int tuned = -1; std::vector<Spoken> told; std::vector<std::wstring> chosen, listed; std::wstring pivot;      // chosen: los elegidos para hacer algo con todos a la vez; listed: los que se ven, en orden; pivot: el último que se marcó
     std::map<std::wstring, std::wstring> field; int show = 0; std::function<void(float)> drag; D2D1_RECT_F dragBox{};      // cuadros de texto, filtro de la biblioteca y deslizador en marcha
     // Galería
-    std::vector<Shared> shop; std::map<std::wstring, Com<ID2D1Bitmap>> pics; std::wstring newer, share, pick; std::vector<std::wstring> mine; int shopState = 0, news = 0, tag = 0, sort = 0, sift = 0, giveTag = 0, giveLicense = 0; bool owner = false, giveSound = false, giveMine = false;
+    std::vector<Shared> shop; std::map<std::wstring, Com<ID2D1Bitmap>> pics; std::wstring newer, share, pick; std::vector<std::wstring> mine; int shopState = 0, news = 0, tag = 0, sort = 0, giveTag = 0, giveLicense = 0; bool owner = false, giveSound = false, giveMine = false;
 } P;
 
 // Medidas del diseño, en puntos independientes de la escala de Windows.
@@ -80,17 +81,18 @@ static std::unordered_map<std::wstring, ULONGLONG> Ages() {
     std::unordered_map<std::wstring, ULONGLONG> r; WIN32_FIND_DATAW f; HANDLE h = FindFirstFileW((LibraryDir() + L"*").c_str(), &f); if (h == INVALID_HANDLE_VALUE) return r;
     do { std::wstring s = f.cFileName; if (s[0] == L'_' || s[0] == L'.') continue; CharLowerBuffW(s.data(), (DWORD)s.size()); s = s.substr(0, s.find_last_of(L'.')); if (s.size() > 7 && !s.compare(s.size() - 7, 7, L".ligero")) continue; auto& t = r[s]; t = std::max(t, ULONGLONG(f.ftCreationTime.dwHighDateTime) << 32 | f.ftCreationTime.dwLowDateTime); } while (FindNextFileW(h, &f)); FindClose(h); return r;
 }
+static struct { bool look = false; std::wstring fresh, made; std::set<std::wstring> asked; std::atomic<bool> busy{false}; } Faces;      // look: la biblioteca ha cambiado y hay que mirar si a algún fondo le falta su imagen
 static void Refresh() {
     auto old = std::move(P.items); P.items.clear(); auto todo = CfgKeys(L"pendiente");
     auto favs = CfgAll(L"favoritos"); auto low = [](std::wstring s) { CharLowerBuffW(s.data(), (DWORD)s.size()); return s; }; std::unordered_map<std::wstring, Item*> had; for (auto& o : old) had[o.id] = &o;
     for (auto& l : Library()) {
-        Item i; i.id = l.id; i.title = l.title; i.fav = favs.count(low(l.id)) > 0; if (auto o = had.find(i.id); o != had.end()) { i.thumb = std::move(o->second->thumb); i.tried = o->second->tried; i.big = o->second->big; }
+        Item i; i.id = l.id; i.title = l.title; i.fav = favs.count(low(l.id)) > 0; if (auto o = had.find(i.id); o != had.end()) { i.thumb = std::move(o->second->thumb); i.tried = o->second->tried && (i.thumb || Faces.fresh != i.id); i.big = o->second->big; }
         P.items.push_back(std::move(i));
     }
     auto rank = [](const Item& i) { return i.id == L"original" ? 2 : i.id.rfind(L"escena:", 0) == 0 ? 1 : 0; }; std::stable_sort(P.items.begin(), P.items.end(), [&](auto& a, auto& b) { return rank(a) < rank(b); });      // lo tuyo, lo primero
     auto end = std::find_if(P.items.begin(), P.items.end(), [&](auto& i) { return rank(i) > 0; }); int how = CfgInt(L"orden", 0); auto name = [](const Item& a, const Item& b) { return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE | SORT_DIGITSASNUMBERS, a.title.c_str(), -1, b.title.c_str(), -1, nullptr, nullptr, 0) == CSTR_LESS_THAN; };
     std::stable_sort(P.items.begin(), end, name); if (how == 1) { auto ages = Ages(); std::unordered_map<std::wstring, ULONGLONG> at; for (auto i = P.items.begin(); i != end; ++i) { auto n = low(i->id.substr(i->id.find(L':') + 1)); if (IsPicture(i->id)) n = n.substr(0, n.find_last_of(L'.')); at[i->id] = ages[n]; } std::stable_sort(P.items.begin(), end, [&](auto& a, auto& b) { return at[a.id] > at[b.id]; }); } else if (how == 2) std::stable_partition(P.items.begin(), end, [](auto& i) { return i.fav; });
-    Sync(); P.tuning.clear(); for (auto& t : todo) if (std::find(P.on.begin(), P.on.end(), L"video:" + t) != P.on.end()) P.tuning = L"video:" + t;
+    Faces.look = true; Faces.fresh.clear(); Sync(); P.tuning.clear(); for (auto& t : todo) if (std::find(P.on.begin(), P.on.end(), L"video:" + t) != P.on.end()) P.tuning = L"video:" + t;
 }
 
 // Los últimos que se han puesto, para volver a ellos con un clic desde la portada.
@@ -120,6 +122,7 @@ static void SetLayout(int k) {
     CfgSet(L"pantallas", std::to_wstring(k)); Sync(); if (HANDLE h = Switch()) CloseHandle(h);
 }
 
+static void NoteGone(const std::wstring& path, ULONGLONG size); static void TendSoon(); static bool Labelled(const std::wstring& from, const std::wstring& id);
 static void Forgotten(const std::wstring& id);      // sus retoques tampoco quedan en memoria
 static void Remove(std::vector<std::wstring> ids) {
     ids.erase(std::remove_if(ids.begin(), ids.end(), [](auto& id) { return id.rfind(L"video:", 0) && !IsCreation(id) && !IsPicture(id); }), ids.end()); if (ids.empty()) { Say(Tr(L"Las escenas que trae el programa no se borran.", L"The scenes that come with the app can't be deleted.")); return; }
@@ -128,13 +131,13 @@ static void Remove(std::vector<std::wstring> ids) {
     auto bare = [](const std::wstring& id) { return id.substr(id.find(L':') + 1); }; auto gone = [&](const std::wstring& id) { return std::find(ids.begin(), ids.end(), id) != ids.end(); }; bool used = false; for (auto& id : ids) { CfgPut(L"pendiente", bare(id), nullptr); DropFitted(bare(id)); }
     for (auto& k : CfgKeys(L"fondo")) { if ((k == L"actual" || k.rfind(L"pantalla_", 0) == 0) && gone(CfgGet(k.c_str(), L""))) { CfgSet(k.c_str(), L"escena:ondas"); used = true; } if ((k == L"fondo_dia" || k == L"fondo_noche") && gone(CfgGet(k.c_str(), L""))) CfgPut(L"fondo", k, nullptr); }
     if (used) { Sync(); if (HANDLE h = Switch()) { WaitForSingleObject(h, 8000); CloseHandle(h); } for (auto& id : ids) if (id[0] == L'v') for (int i = 0; i < 40; i++) { HANDLE f = CreateFileW(VideoPath(bare(id)).c_str(), DELETE, 0, nullptr, OPEN_EXISTING, 0, nullptr); if (f != INVALID_HANDLE_VALUE) { CloseHandle(f); break; } if (GetLastError() != ERROR_SHARING_VIOLATION) break; Sleep(100); } }     // hay que soltarlo antes de borrarlo
-    std::wstring from; WIN32_FIND_DATAW f; HANDLE h = FindFirstFileW((LibraryDir() + L"*").c_str(), &f);
-    if (h != INVALID_HANDLE_VALUE) { do { std::wstring s = f.cFileName, stem = s.substr(0, s.find_last_of(L'.')); for (auto& id : ids) { auto n = bare(id); if (id[0] == L'v' ? _wcsicmp(s.c_str() + stem.size(), L".crea") && (!_wcsicmp(stem.c_str(), n.c_str()) || !_wcsicmp(stem.c_str(), (n + L".ligero").c_str())) : IsCreation(id) ? s == n + L".crea" || s == L"_p_" + n + L".jpg" : s == n) { from += LibraryDir() + s + L'\0'; break; } } } while (FindNextFileW(h, &f)); FindClose(h); }
+    std::wstring from; std::vector<std::pair<std::wstring, ULONGLONG>> took; WIN32_FIND_DATAW f; HANDLE h = FindFirstFileW((LibraryDir() + L"*").c_str(), &f);
+    if (h != INVALID_HANDLE_VALUE) { do { std::wstring s = f.cFileName, stem = s.substr(0, s.find_last_of(L'.')); for (auto& id : ids) { auto n = bare(id); if (id[0] == L'v' ? _wcsicmp(s.c_str() + stem.size(), L".crea") && (!_wcsicmp(stem.c_str(), n.c_str()) || !_wcsicmp(stem.c_str(), (n + L".ligero").c_str())) : IsCreation(id) ? s == n + L".crea" || s == L"_p_" + n + L".jpg" : s == n) { from += LibraryDir() + s + L'\0'; took.push_back({LibraryDir() + s, ULONGLONG(f.nFileSizeHigh) << 32 | f.nFileSizeLow}); break; } } } while (FindNextFileW(h, &f)); FindClose(h); }
     for (auto& id : ids) if (auto t = TouchPath(id); !from.empty() && Exists(t)) from += t + L'\0';
-    if (!from.empty()) { SHFILEOPSTRUCTW op{P.wnd, FO_DELETE, from.c_str(), nullptr, FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT}; SHFileOperationW(&op); }
+    if (!from.empty()) { SHFILEOPSTRUCTW op{P.wnd, FO_DELETE, from.c_str(), nullptr, FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT}; SHFileOperationW(&op); } for (auto& [path, size] : took) if (!Exists(path)) NoteGone(path, size);      // que no vuelva solo desde la nube
     size_t all = ids.size(); ids.erase(std::remove_if(ids.begin(), ids.end(), [&](auto& id) { return id[0] == L'v' ? !VideoPath(bare(id)).empty() : Exists(IsCreation(id) ? CreationPath(bare(id)) : LibraryDir() + bare(id)); }), ids.end()); if (ids.size() < all) Say(Tr(L"Alguno sigue en uso y no se ha podido borrar. Prueba dentro de un momento.", L"Some are still in use and could not be deleted. Try again in a moment."));      // el que no se ha ido conserva su nombre y sus listas
     for (auto& id : ids) { for (auto sec : {L"nombres", L"favoritos", L"color", L"vida", L"autores"}) CfgPut(sec, id, nullptr); Forgotten(id); for (auto& n : CfgKeys(L"listas")) if (InList(n, id)) ListFlip(n, id); }
-    for (auto& g : CfgKeys(L"galeria")) if (gone(CfgIn(L"galeria", g))) CfgPut(L"galeria", g, nullptr);
+    for (auto& g : CfgKeys(L"galeria")) if (gone(CfgIn(L"galeria", g))) { NoteGone(g, 0); CfgPut(L"galeria", g, nullptr); }
     P.chosen.clear(); Refresh(); Repaint();
 }
 static void Favorite(const std::wstring& id) { CfgPut(L"favoritos", id, CfgIn(L"favoritos", id).empty() ? L"1" : nullptr); Refresh(); }
@@ -200,7 +203,7 @@ static void StartField(const std::wstring& key) { if (P.edit == key) return; End
 static void SaveField() { if (!P.edit.empty() && P.edit[0] == L'#') { P.field[P.edit] = P.text; Edited(); } }      // se busca mientras se escribe
 static void EndEdit(bool keep) {
     if (P.edit.empty()) return;
-    if (P.edit[0] == L'#') { auto k = P.edit, t = P.text; bool find = k == L"#buscar" || k == L"#galeria" || k == L"#fx" || k == L"#anade" || k == L"#orden"; if (k == L"#lista" && !keep) P.naming.clear(); if (keep) SaveField(); else if (find) P.field[k].clear(); P.edit.clear(); if (Secret(k)) for (auto s : {&t, &P.text}) { if (!s->empty()) SecureZeroMemory(s->data(), s->size() * 2); s->clear(); } else if (keep) TypedNumber(k, t); Repaint(); return; }
+    if (P.edit[0] == L'#') { auto k = P.edit, t = P.text; bool find = k == L"#buscar" || k == L"#galeria" || k == L"#creador" || k == L"#fx" || k == L"#anade" || k == L"#orden"; if (k == L"#lista" && !keep) P.naming.clear(); if (keep) SaveField(); else if (find) P.field[k].clear(); P.edit.clear(); if (Secret(k)) for (auto s : {&t, &P.text}) { if (!s->empty()) SecureZeroMemory(s->data(), s->size() * 2); s->clear(); } else if (keep) TypedNumber(k, t); Repaint(); return; }
     P.messageAt = 0;      // el aviso «escribe un nombre» ya no hace falta
     auto id = P.edit, t = P.text; P.edit.clear(); while (!t.empty() && t.back() == L' ') t.pop_back(); t.erase(0, t.find_first_not_of(L' ') == t.npos ? 0 : t.find_first_not_of(L' '));
     if (keep && t != TitleOf(id)) CfgPut(L"nombres", id, t.empty() ? nullptr : t.c_str());     // en blanco vuelve al nombre de siempre
@@ -225,7 +228,7 @@ static void Reported(int v, Task* t) {
     if (!mine) return; if (v < 0) { P.step = v; P.progress = 0; P.since = GetTickCount64(); } else { if (P.progress == std::min(v, 100)) return; P.progress = std::min(v, 100); } Repaint();
 }
 static std::wstring Doing() {      // qué está pasando ahora mismo, con su cuenta
-    if (!P.busy) return L""; auto& n = P.busy->name; const wchar_t* s = P.step == STEP_HELPER ? Tr(L"Preparando la ayuda (solo la primera vez)", L"Getting the helper (first time only)") : P.step == STEP_DOWNLOAD ? Tr(L"Descargando", L"Downloading") : P.step == STEP_CONVERT ? Tr(L"Convirtiendo", L"Converting") : P.step == STEP_CLEAN ? Tr(L"Preparando una copia limpia", L"Preparing a clean copy") : P.step == STEP_UPLOAD ? Tr(L"Subiendo", L"Uploading") : Tr(L"Añadiendo", L"Adding");
+    if (!P.busy) return L""; auto& n = P.busy->name; const wchar_t* s = P.step == STEP_HELPER ? Tr(L"Preparando la ayuda (solo la primera vez)", L"Getting the helper (first time only)") : P.step == STEP_DOWNLOAD ? Tr(L"Descargando", L"Downloading") : P.step == STEP_CONVERT ? Tr(L"Convirtiendo", L"Converting") : P.step == STEP_CLEAN ? Tr(L"Preparando una copia limpia", L"Preparing a clean copy") : P.step == STEP_UPLOAD ? Tr(L"Subiendo", L"Uploading") : P.step == STEP_CHECK ? Tr(L"Comprobando que es seguro", L"Checking it is safe") : Tr(L"Añadiendo", L"Adding");
     auto secs = (GetTickCount64() - P.since) / 1000; std::wstring r = s; if (P.progress > 0) r += L" · " + std::to_wstring(P.progress) + L" %"; else if (secs > 1) r += L" · " + std::to_wstring(secs) + L" s"; if (!P.queue.empty()) r += Tr(L" · quedan ", L" · left: ") + std::to_wstring(P.queue.size()); if (!n.empty() && P.step != STEP_HELPER) r += L" · " + n; return r;
 }
 
@@ -270,8 +273,8 @@ static void Imported(const std::shared_ptr<Job>& j) {
     if (j->id.empty()) { Say(j->error); return; }
     if (j->into) { Arrive(j->id, j->into); return; }
     if (!j->from.id.empty()) {
-        CfgPut(L"nombres", j->id, j->from.title.c_str()); CfgPut(L"autores", j->id, (j->from.author + L" · " + j->from.license).c_str()); CfgPut(L"galeria", j->from.id, j->id.c_str());
-        Refresh(); if (P.queue.empty() && !j->quiet) Use(j->id); Say(Tr(L"Descargado. Lo tienes también en Inicio.", L"Downloaded. It is in Home too.")); return;
+        CfgPut(L"nombres", j->id, j->from.title.c_str()); CfgPut(L"autores", j->id, (j->from.author + L" · " + j->from.license).c_str()); CfgPut(L"galeria", j->from.id, j->id.c_str()); bool was = Labelled(j->from.id, j->id);
+        Refresh(); if (was || (P.queue.empty() && !j->quiet)) Use(j->id); if (!j->quiet || P.queue.empty()) Say(Tr(L"Descargado. Lo tienes también en Inicio.", L"Downloaded. It is in Home too.")); return;
     }
     if (!j->outside && !P.queue.empty()) { Refresh(); Repaint(); return; }      // de una carpeta entera solo se pone el último: cambiar de fondo trescientas veces no es añadir
     P.show = 0; P.field[L"#buscar"].clear();
@@ -434,6 +437,7 @@ static void Decode(IWICBitmapDecoder* d, Com<ID2D1Bitmap>& out) {
 // Las miniaturas se leen en otros dos hilos: con cientos de fondos la ventana nunca se para a esperarlas. Aquí solo se suben a la gráfica,
 // y las que quedan lejos de la vista se sueltan (Cards). Los hilos se van solos cuando no hay nada que leer.
 struct Leaf { UINT w = 0, h = 0; std::vector<BYTE> px; };
+static std::atomic<float> Glare{0.f};      // de 0 a 1, lo claro que es el fondo puesto: con uno casi blanco, la portada oscurece más por donde van las letras
 static struct { SRWLOCK lock = SRWLOCK_INIT; struct Want { std::wstring key, path; bool big; }; std::vector<Want> want; std::unordered_map<std::wstring, std::shared_ptr<Leaf>> done; HANDLE wake = nullptr; int hands = 0, busy = 0; volatile LONG told = 0; } Mi;
 static std::shared_ptr<Leaf> ReadLeaf(std::wstring key, const std::wstring& path, bool big) {
     bool mist = key.rfind(L"niebla:", 0) == 0; if (mist) key.erase(0, 7);
@@ -442,7 +446,11 @@ static std::shared_ptr<Leaf> ReadLeaf(std::wstring key, const std::wstring& path
     else if (!path.empty()) P.wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, d.put());
     if (!d || FAILED(d->GetFrame(0, f.put())) || FAILED(f->GetSize(&w, &h)) || !w || !h || double(w) * h > 4e8) return l; UINT tw = mist ? 16 : std::min(w, UINT((big ? 720 : 320) * P.dpi)), th = std::max(1u, UINT(double(tw) * h / w)); if (th > 4096 || FAILED(P.wic->CreateBitmapScaler(s.put())) || FAILED(P.wic->CreateFormatConverter(c.put()))) return l;
     if (FAILED(s->Initialize(f, tw, th, WICBitmapInterpolationModeFant)) || FAILED(c->Initialize(s, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return l;
-    l->px.resize(size_t(tw) * th * 4); if (SUCCEEDED(c->CopyPixels(nullptr, tw * 4, (UINT)l->px.size(), l->px.data()))) { l->w = tw; l->h = th; } return l;
+    l->px.resize(size_t(tw) * th * 4); if (SUCCEEDED(c->CopyPixels(nullptr, tw * 4, (UINT)l->px.size(), l->px.data()))) { l->w = tw; l->h = th; }
+    // La que va detrás de toda la ventana se lleva a una luz media: con una foto casi blanca, o casi negra en la ventana clara, no se leerían las letras.
+    if (mist) { float sum = 0; for (size_t k = 0; k + 3 < l->px.size(); k += 4) sum += Shine(UINT(l->px[k + 2]) << 16 | UINT(l->px[k + 1]) << 8 | l->px[k]); Glare = std::clamp((sum / (l->px.size() / 4) - .18f) / .4f, 0.f, 1.f); }
+    if (mist) for (size_t k = 0; k + 3 < l->px.size(); k += 4) { auto q = &l->px[k]; float v = Shine(UINT(q[2]) << 16 | UINT(q[1]) << 8 | q[0]); if (v > .34f) { float z = std::pow(.34f / v, 1 / 2.2f); for (int c2 = 0; c2 < 3; c2++) q[c2] = BYTE(q[c2] * z); } else if (v < .10f) { float z = std::pow(.10f, 1 / 2.2f) - std::pow(v, 1 / 2.2f); for (int c2 = 0; c2 < 3; c2++) q[c2] = BYTE(std::min(255.f, q[c2] + 255 * z * .6f)); } }
+    return l;
 }
 static bool OneLeaf() {      // lee la que se pidió la última; falso si no queda ninguna
     AcquireSRWLockExclusive(&Mi.lock); if (Mi.want.empty()) { ReleaseSRWLockExclusive(&Mi.lock); return false; } auto w = Mi.want.back(); Mi.want.pop_back(); Mi.busy++; ReleaseSRWLockExclusive(&Mi.lock); auto l = ReadLeaf(w.key, w.path, w.big);
@@ -464,7 +472,7 @@ static std::wstring ThumbPath(const std::wstring& id);
 static void Mist() {
     if (P.mistOf != P.current) { Com<ID2D1Bitmap> b; if (TakeLeaf(L"niebla:" + P.current, ThumbPath(P.current), b)) { P.mist = b; P.mistOf = P.current; P.anim[L"niebla"] = P.painted && GetTickCount64() - P.born > 1500 ? 0.f : 1.f; } }
     if (Stark()) return; if (int air = P.creator ? AIR_MIST : Air(); air != AIR_MIST) { if (!P.rough || air != AIR_NONE) Decor(air); return; } if (!P.mist) { Halo({P.w * .22f, 0}, P.w * .55f, P.h * .66f, Lit.a, .15f); Halo({P.w, P.h}, P.w * .5f, P.h * .6f, Lit.b, .10f); return; }
-    float shine = std::max(Shine(Lit.a), Shine(Lit.b)); D2D1_RECT_F all{0, 0, P.w, P.h}; if (Ink() != INK_BLACK && Ink() != INK_GREY) Pic(P.mist, all, all, 0, std::clamp(.40f - .16f * shine, .2f, .4f) * To(L"niebla", 1.f), 1.15f, true); Ramp(all, {0, 0}, {0, P.h}, C(kInk, .18f), C(kInk, .80f));
+    float shine = std::max(Shine(Lit.a), Shine(Lit.b)); D2D1_RECT_F all{0, 0, P.w, P.h}; if (Ink() != INK_BLACK && Ink() != INK_GREY) Pic(P.mist, all, all, 0, std::clamp(.40f - .16f * shine, .2f, .4f) * (Pale ? .6f : 1.f) * To(L"niebla", 1.f), 1.15f, true); Ramp(all, {0, 0}, {0, P.h}, C(kInk, .18f), C(kInk, .80f));
 }
 static std::wstring ThumbPath(const std::wstring& id) { return id == L"original" ? OriginalFor(P.mons.empty() ? L"" : P.mons[0].key) : id.rfind(L"escena:", 0) == 0 ? L"" : PosterPath(id, 0, 0); }
 static void Thumb(Item& i) { if (!i.thumb && !i.tried) i.tried = TakeLeaf(i.id, ThumbPath(i.id), i.thumb, i.big); }
@@ -508,6 +516,7 @@ static const Setting kSettings[] = {
     {L"\xE962", Tr(L"Responder al ratón", L"Respond to the mouse"), Tr(L"Las escenas y las imágenes con vida se inclinan un poco hacia el puntero.", L"Scenes and living pictures lean slightly towards the pointer."), [] { return CfgInt(L"raton", 1) != 0; }, [] { CfgSet(L"raton", CfgInt(L"raton", 1) ? L"0" : L"1"); Tune(); }},
     {L"\xE8B2", Tr(L"Sonar aunque se tape", L"Keep playing when covered"), Tr(L"El vídeo se sigue oyendo con otras ventanas delante. Gasta un poco más.", L"The video is still heard behind other windows. Uses a little more."), [] { return CfgInt(L"seguir", 0) != 0; }, [] { CfgSet(L"seguir", CfgInt(L"seguir", 0) ? L"0" : L"1"); Tune(); }},
     {L"\xE895", Tr(L"Avisar de versiones nuevas", L"Tell me about new versions"), Tr(L"Lo mira en GitHub unas pocas veces al día. Avisa una sola vez por versión y no envía nada tuyo.", L"Checks GitHub a few times a day. Tells you once per version and sends nothing about you."), [] { return CfgInt(L"avisar", 1) != 0; }, [] { CfgSet(L"avisar", CfgInt(L"avisar", 1) ? L"0" : L"1"); }},
+    {L"\xE72C", Tr(L"Actualizar sin preguntar", L"Update without asking"), Tr(L"Se pone sola cuando no tienes abierta ninguna ventana del programa, y solo si lleva la firma del autor.", L"Installs by itself while no window of the program is open, and only if the author signed it."), [] { return CfgInt(L"al_dia", 0) != 0; }, [] { CfgSet(L"al_dia", CfgInt(L"al_dia", 0) ? L"0" : L"1"); }},
 };
 static void Toggle(const std::wstring& key, bool on, float right, float cy) {
     Hear({right - 40, cy - 11, right, cy + 11}, on ? Tr(L"activado", L"on") : Tr(L"desactivado", L"off"), CENTER);
@@ -654,7 +663,7 @@ static void OpenMenu(const std::wstring& id) {
     ShowMenu();
 }
 static void DrawMenu() {
-    P.hits.clear(); AddHit({0, 0, P.w, P.h}, [] { P.menu.clear(); }); int n = (int)P.menu.size(), rows = std::max(1, std::min(n, int((P.h - 40) / 34))), cols = (n + rows - 1) / rows; if (cols > 1) rows = (n + cols - 1) / cols; float cw = 0, h = 14 + 34.f * rows, k = To(L"menu", 1); for (auto& m : P.menu) cw = std::max(cw, Width(m.label, P.body) + 62); cw = std::min(cw, (P.w - 40) / cols);
+    P.hits.clear(); P.told.clear(); /* lo tapado no se lee */ AddHit({0, 0, P.w, P.h}, [] { P.menu.clear(); }); int n = (int)P.menu.size(), rows = std::max(1, std::min(n, int((P.h - 40) / 34))), cols = (n + rows - 1) / rows; if (cols > 1) rows = (n + cols - 1) / cols; float cw = 0, h = 14 + 34.f * rows, k = To(L"menu", 1); for (auto& m : P.menu) cw = std::max(cw, Width(m.label, P.body) + 62); cw = std::min(cw, (P.w - 40) / cols);
     float w = cw * cols + 14, x = std::max(8.f, std::min(P.menuAt.x, P.w - w - 10)), y = std::max(8.f, std::min(P.menuAt.y, P.h - h - 10)) - (1 - k) * 8; D2D1_RECT_F b{x, y, x + w, y + h}; for (int g = 7; g > 0; g--) Stroke({b.left - g, b.top - g + 3, b.right + g, b.bottom + g + 3}, 12.f + g, Raw(0, .07f * k), 2); Fill(b, 12, C(Blend(kInk, 0xFFFFFF, .09f), k)); Stroke({b.left + .5f, b.top + .5f, b.right - .5f, b.bottom - .5f}, 12, C(0xFFFFFF, .10f * k), 1);
     for (int i = 0; i < n; i++) { D2D1_RECT_F r{x + 7 + cw * (i / rows), y + 7 + 34 * (i % rows), x + 7 + cw * (i / rows + 1), y + 41 + 34 * (i % rows)}; auto act = P.menu[i].act; int q = AddHit(r, [act] { P.menu.clear(); act(); }); float hot = P.hot == q || (P.keys && P.focus == q) ? 1.f : 0.f; if (hot > 0) FillAcc(r, 7, k); Text(P.menu[i].icon, P.iconS, {r.left + 8, r.top + 9, r.left + 28, r.bottom}, C(hot > 0 ? kOn : kLabel, k), CENTER); Text(P.menu[i].label, P.body, {r.left + 36, r.top + 7, r.right - 4, r.bottom}, C(hot > 0 ? kOn : kText, k)); }
 }
@@ -836,7 +845,7 @@ static void Cards(float left, float right, float base, float clip, float bottom)
     if (over != P.over) { if (Tracing()) Log(L"   ratón sobre: %s", over.empty() ? L"ninguno" : over.c_str()); P.over = over; P.overAt = GetTickCount64(); if (!over.empty()) SetTimer(P.wnd, 8, 280, nullptr); Repaint(); }
 }
 static void Drawer() {      // ajustes rápidos: salen de un lado y se van al pulsar fuera
-    float k = To(L"cajon", P.drawer ? 1.f : 0.f); if (k < .005f) return; Fill({0, 0, P.w, P.h}, 0, Raw(0, .5f * k)); if (P.drawer) P.hits.clear(); if (P.drawer) AddHit({0, 0, P.w, P.h}, [] { P.drawer = false; }); float x0 = P.w - (kSide + 12) * k; D2D1_RECT_F s{x0, 12, x0 + kSide, P.h - 12}; Fill(s, 16, C(Blend(kInk, 0xFFFFFF, .075f))); if (P.drawer) AddHit(s, [] {});
+    float k = To(L"cajon", P.drawer ? 1.f : 0.f); if (k < .005f) return; Fill({0, 0, P.w, P.h}, 0, Raw(0, .5f * k)); if (P.drawer) P.hits.clear(), P.told.clear(); if (P.drawer) AddHit({0, 0, P.w, P.h}, [] { P.drawer = false; }); float x0 = P.w - (kSide + 12) * k; D2D1_RECT_F s{x0, 12, x0 + kSide, P.h - 12}; Fill(s, 16, C(Blend(kInk, 0xFFFFFF, .075f))); if (P.drawer) AddHit(s, [] {});
     float x = s.left + 24, w = kSide - 48, y = s.top + 22; Text(Tr(L"Ajustes rápidos", L"Quick settings"), P.title, {x, y, x + w, y + 36}, C(kText)); y += 48; Text(Tr(L"Fluidez", L"Smoothness"), P.body, {x, y, x + w, y + 22}, C(kLabel)); y += 28; Speeds(x, y, w); y += 52; static const int dots[] = {0, 8, 9, 10, 15, 16, 22}; for (int n = 0; n < 8; n++) { float cx = x + 14 + n * (w - 28) / 7, cy = y + 12; D2D1_RECT_F b{cx - 17, cy - 17, cx + 17, cy + 17}; int i = P.drawer ? AddHit(b, [n] { if (n < 7) Restyle({{L"tema", dots[n]}}); else Chance(); }) : -1; float r = 11 + 2 * To(L"punto" + std::to_wstring(n), P.hot >= 0 && P.hot == i ? 1.f : 0.f); if (n == 7) { Fill(b, 17, C(0xFFFFFF, .07f)); Text(L"\xE8B1", P.iconS, {b.left, cy - 8, b.right, b.bottom}, C(kLabel), CENTER); Hear(b, Tr(L"Colores al azar", L"Random colours"), CENTER); continue; } auto& q = kHues[dots[n]]; Ramp({cx - r, cy - r, cx + r, cy + r}, {cx - r, cy - r}, {cx + r, cy + r}, Raw(n ? q.a : Lit.toA), Raw(n ? q.b : Lit.toB), r); Hear(b, Tr(q.es, q.en), CENTER); if (CfgInt(L"tema", 0) == dots[n]) Stroke({cx - 15, cy - 15, cx + 15, cy + 15}, 15, C(0xFFFFFF), 1.8f); if (i >= 0) FocusRing(i, b, 17); } y += 40; float row = std::clamp((s.bottom - y - 110) / 11, 27.f, 40.f); for (int n = 0; n < 4; n++, y += row) Row(kSettings[n], x, y, w, row); y += 12; Text(Tr(L"Escritorio de Windows", L"Windows desktop"), P.body, {x, y, x + w, y + 22}, C(kLabel)); y += 28; for (int n = 4; n < 10; n++, y += row) Row(kSettings[n], x, y, w, row);
 }
 static void FlipSound() {      // desde la portada; si aun así no se oye, se dice por qué
@@ -865,7 +874,7 @@ static void Home(float slide) {
     if (y1 > 0) { Dusk dusk;      // la portada: tu fondo, en vivo y a sangre
         D2D1_RECT_F h{kNav, 0, P.w, y1}, all{kNav, -sc * .45f, P.w, hero - sc * .45f}; P.rt->PushAxisAlignedClip(h, D2D1_ANTIALIAS_MODE_ALIASED); auto& q = Play(L"portada"); q.box = h; q.drawn = true; float vw = all.right - all.left, vh = hero, z = std::min(1.f, 1600 / (vw * P.dpi)); StageId(q.s, id, TouchOf(id)); StageSize(q.s, UINT(vw * P.dpi * z), UINT(vh * P.dpi * z)); StageFit(q.s, FIT_FILL); StageTime(q.s, -1, P.state != HS_MANUAL, P.mons.empty() ? 1 : OptionsOf(P.mons[P.target]).speed / 100.); { float mx = (P.at.x - all.left) / vw, my = (P.at.y - all.top) / vh; StageMouse(q.s, mx, my, my < 1 && my > 0 && mx > 0); }
         StageView v; auto film = See(q, &v); for (auto& it : P.items) if (it.id == id) Enlarge(it); auto t = ThumbOf(id); bool ready = film && v.mine; float in = To(L"entra", ready ? 1.f : 0.f); if (t && in < 1) Pic(t, all, all, 0, 1, 1, true); if (ready) Live(q, film, all, h, 0, in); if (Lit.from != P.last) { P.last = Lit.from; P.anim[L"entra"] = 0; }
-        Ramp(h, {0, y1 - hero * .56f}, {0, y1}, C(kInk, 0), C(kInk, 1)); Ramp({kNav, 0, P.w, 90}, {0, 0}, {0, 90}, C(kInk, .78f), C(kInk, 0)); Ramp({kNav, 0, kNav + vw * .5f, y1}, {kNav, 0}, {kNav + vw * .5f, 0}, C(kInk, .62f), C(kInk, 0)); if (dusk.was) Ramp({kNav, y1 - 34, P.w, y1}, {0, y1 - 34}, {0, y1}, Raw(Flip(kInk), 0), Raw(Flip(kInk))); P.rt->PopAxisAlignedClip();
+        float glare = To(L"claro", Glare), top = 90 + 40 * glare; Ramp(h, {0, y1 - hero * (.56f + .14f * glare)}, {0, y1}, C(kInk, 0), C(kInk, 1)); Ramp({kNav, 0, P.w, top}, {0, 0}, {0, top}, C(kInk, .78f + .14f * glare), C(kInk, 0)); Ramp({kNav, 0, kNav + vw * .5f, y1}, {kNav, 0}, {kNav + vw * .5f, 0}, C(kInk, .62f), C(kInk, 0)); if (dusk.was) Ramp({kNav, y1 - 34, P.w, y1}, {0, y1 - 34}, {0, y1}, Raw(Flip(kInk), 0), Raw(Flip(kInk))); P.rt->PopAxisAlignedClip();
         float a = std::clamp(1 - sc / (hero * .55f), 0.f, 1.f), y = y1 - 192 + slide; if (a > .02f) {
             UINT dot = P.state == HS_PLAYING ? kGreen : P.state == HS_ERROR ? kRed : 0xC3C8D6; if (y > 12) Pulse({l - 5, y, l + 17, y + 22}, [=] { P.br->SetColor(C(dot, .25f * a)); float pulse = P.state == HS_PLAYING && P.motion ? 2.5f * std::abs(std::sin(GetTickCount64() / 900.f)) : 0; P.rt->FillEllipse({{l + 6, y + 11}, 7 + pulse, 7 + pulse}, P.br); P.br->SetColor(C(dot, a)); P.rt->FillEllipse({{l + 6, y + 11}, 4.5f, 4.5f}, P.br); });
             std::wstring st = StateText(P.state); if (P.state < 0 && GetTickCount64() - P.born < 5000) st = Tr(L"Abriendo…", L"Starting…"); else if (P.state == HS_PAUSED) st += Tr(L", sin gastar nada mientras no se ve", L", using nothing while out of sight"); else if (Us.pid && Us.cpu >= 0 && Us.at - Us.born > 6000) st += Tr(L", usando un ", L", using ") + Num(float(Us.cpu), L"%.1f") + Tr(L" % de procesador y ", L"% CPU and ") + std::to_wstring(std::max<size_t>(1, Us.ram >> 20)) + L" MB"; else if (P.state >= 0 && !Us.pid && P.state != HS_PLAYING) st += Tr(L", sin gastar nada", L", using nothing"); Text(st, P.body, {l + 22, y, r, y + 24}, C(0xFFFFFF, .82f * a)); Text(TitleOf(id), P.huge, {l - 3, y + 24, r, y + 102}, C(0xFFFFFF, a));
@@ -880,7 +889,7 @@ static void Home(float slide) {
     else { float x = r; auto t = std::wstring(Tr(L"Añadir", L"Add")); float w = Width(t, P.mid) + 56; Button(L"\xE70D", L"", {x - 32, bar - 3, x, bar + 33}, false, [x, bar] { P.menu = {{L"\xE8E5", Tr(L"Elegir vídeos o imágenes", L"Choose videos or pictures"), Browse}, {L"\xE8B7", Tr(L"Añadir una carpeta entera", L"Add a whole folder"), Folder}, {L"\xE71B", Tr(L"Pegar un enlace", L"Paste a link"), PasteLink}, {L"\xE896", Tr(L"Traer de Wallpaper Engine o Lively", L"Bring from Wallpaper Engine or Lively"), OpenBring}}; ShowMenu(); P.menuAt = {x - 250, bar + 38}; }); TipOn((int)P.hits.size() - 1, L"anadir"); x -= 36; Button(L"\xE710", t, {x - w, bar - 3, x, bar + 33}, true, Browse); x -= w + 8; t = Tr(L"Pegar enlace", L"Paste link"); w = Width(t, P.mid) + 56; Button(L"\xE71B", t, {x - w, bar - 3, x, bar + 33}, false, PasteLink); x -= w + 8; { static const wchar_t* const g[] = {L"\xE80A", L"\xE739", L"\xE8A9"}; int m = std::clamp(CfgInt(L"rejilla", 0), 0, 2); Mini(g[m], L"rejilla", {x - 36, bar - 3, x, bar + 33}, true, [m] { CfgSet(L"rejilla", std::to_wstring((m + 1) % 3)); P.scroll = 0; static const wchar_t* const n[] = {Tr(L"Vista mosaico", L"Mosaic view"), Tr(L"Vista grande", L"Large view"), Tr(L"Vista compacta", L"Compact view")}; Say(n[(m + 1) % 3]); }); x -= 44; }
         Mini(L"\xE8CB", L"ordenar", {x - 36, bar - 3, x, bar + 33}, true, [x, bar] { P.menu.clear(); static const wchar_t* const n[] = {Tr(L"Por nombre", L"By name"), Tr(L"Lo último añadido, primero", L"Newest first"), Tr(L"Favoritos primero", L"Favourites first")}; for (int k = 0; k < 3; k++) P.menu.push_back({CfgInt(L"orden", 0) == k ? L"\xE73E" : L"", n[k], [k] { CfgSet(L"orden", std::to_wstring(k)); P.scroll = 0; Refresh(); }}); ShowMenu(); P.menuAt = {x - 200, bar + 38}; }); x -= 44;
         tight = x - 180 <= l + 560; if (!tight) Field(L"#buscar", Tr(L"Buscar", L"Search"), L"\xE721", {x - 176, bar - 3, x, bar + 33}); else if (!hunt) Mini(L"\xE721", L"buscarya", {x - 36, bar - 3, x, bar + 33}, true, [] { StartField(L"#buscar"); P.inBox = true; }); }
-    float base = y1 + 38; if (float a = To(L"ofrece", P.notice && (P.notice == 3 || !Novice()) ? 1.f : 0.f); a > .01f) { P.clipTop = bar + 44; P.clipBottom = P.h; P.rt->PushAxisAlignedClip({kNav, bar + 44, P.w, P.h}, D2D1_ANTIALIAS_MODE_ALIASED); Notice({l, base + 2, r, base + 56}, a); P.rt->PopAxisAlignedClip(); base += 70 * a; }
+    float base = y1 + 38; if (float a = To(L"ofrece", P.notice && (P.notice >= 3 || !Novice()) ? 1.f : 0.f); a > .01f) { P.clipTop = bar + 44; P.clipBottom = P.h; P.rt->PushAxisAlignedClip({kNav, bar + 44, P.w, P.h}, D2D1_ANTIALIAS_MODE_ALIASED); Notice({l, base + 2, r, base + 56}, a); P.rt->PopAxisAlignedClip(); base += 70 * a; }
     if (float a = To(L"primeros", Novice() ? 1.f : 0.f); a > .01f) { P.clipTop = bar + 44; P.clipBottom = P.h; P.rt->PushAxisAlignedClip({kNav, bar + 44, P.w, P.h}, D2D1_ANTIALIAS_MODE_ALIASED); size_t q = P.hits.size(); FirstSteps({l, base + 4, r, base + 148}, a); for (; q < P.hits.size(); q++) P.hits[q].scrolls = true; P.rt->PopAxisAlignedClip(); base += 162 * a; }
     if (Many()) { float before = base; P.rt->PushAxisAlignedClip({kNav, bar + 44, P.w, P.h}, D2D1_ANTIALIAS_MODE_ALIASED); if (before + 118 > bar + 44) { size_t q = P.hits.size(); Screens(l, r, before + 6); for (; q < P.hits.size(); q++) P.hits[q].scrolls = true; } P.rt->PopAxisAlignedClip(); base += 124; } Cards(l, r, base, bar + 46, P.h); ChosenBar();
 }
@@ -930,7 +939,7 @@ static void Settings(float slide) {
     } else if (P.part == 3) { for (int n : {3, 12, 16, 15, 4, 5, 6, 7, 8, 9}) sw(n); }
     else if (P.part == 5) {
         if (!P.news) LookNews(); bool has = Newer(P.newer); float c = row(Tr(L"Tienes la ", L"You have ") + std::wstring(APP_VERSION), has ? Tr(L"Ya está la ", L"Version ") + P.newer + Tr(L". Se pone en unos segundos y conserva tus fondos y ajustes.", L" is out. It takes a few seconds and keeps your wallpapers and settings.") : P.news == 1 ? Tr(L"Mirando si hay una versión nueva…", L"Looking for a new version…") : P.news == 2 ? Tr(L"Es la última versión.", L"It is the latest version.") : Tr(L"No se ha podido mirar. Comprueba tu conexión.", L"Could not check. See if you are online."), 260, nullptr);
-        Button(has ? L"\xE896" : L"\xE895", has ? Tr(L"Actualizar a la ", L"Update to ") + P.newer : std::wstring(Tr(L"Buscar ahora", L"Check now")), {b0 - 230, c - 19, b0, c + 19}, has, has ? Update : LookNews, true); sw(22);
+        Button(has ? L"\xE896" : L"\xE895", has ? Tr(L"Actualizar a la ", L"Update to ") + P.newer : std::wstring(Tr(L"Buscar ahora", L"Check now")), {b0 - 230, c - 19, b0, c + 19}, has, has ? Update : LookNews, true); sw(22); sw(23);
     }
     else {
         Appearance(a0, b0, y, row); float c = row(Tr(L"Tus fondos en Inicio", L"Your wallpapers in Home"), Tr(L"También se cambia con el botón junto al buscador.", L"The button next to the search box changes it too."), 380, nullptr); Segments(b0 - 360, c - 19, 360, 38, {Tr(L"Mosaico", L"Mosaic"), Tr(L"Grandes", L"Large"), Tr(L"Compactos", L"Compact")}, std::clamp(CfgInt(L"rejilla", 0), 0, 2), [](int k) { CfgSet(L"rejilla", std::to_wstring(k)); });
@@ -966,28 +975,28 @@ static void Bring(float slide) {
     P.rt->PopAxisAlignedClip();
 }
 
-// ---------- Ponerse al día ----------
-static void Update() {
-    P.notice = 0;
-#ifndef PRIVADO
-    auto t = new Task; t->name = L"Light Wallpapers " + P.newer; t->step = STEP_DOWNLOAD; auto ok = std::make_shared<bool>(false); auto v = P.newer; t->work = [ok, v](Task* t) { *ok = GetUpdate(v, Report, t, t->stop); };
-    t->done = [ok](Task*) { if (*ok) { if (HANDLE h = Launch(L"--actualizado")) { AllowSetForegroundWindow(GetProcessId(h)); CloseHandle(h); return; } } if (SignRefused()) { Say(Tr(L"La versión nueva no lleva una firma buena y no la he instalado. Sigues con la tuya, que funciona igual.", L"The new version has no valid signature, so I did not install it. You keep yours, which works as before.")); return; }      // y no se abre la descarga: sería el mismo archivo
-        Say(Tr(L"No se ha podido actualizar desde aquí. Se abre la página para descargarla.", L"It could not update from here. Opening the page to download it.")); Go(L"https://github.com/calviciemaster52/Light-Wallpapers/releases/latest"); }; P.page = PAGE_HOME; Enqueue(t, true);
-#else
-    Go(L"https://github.com/calviciemaster52/Light-Wallpapers/releases/latest");
-#endif
+#include "aldia.h"
+
+// Un vídeo o una creación sin su imagen fija (traídos de una copia o de la cuenta, o con ella borrada) saldría siempre en blanco. Se hacen de una en una, aparte y sin estorbar.
+static void Portraits() {
+    if (!Faces.look || Faces.busy || P.busy) return; Faces.look = false; std::wstring id; for (auto& i : P.items) if ((!i.id.rfind(L"video:", 0) || !i.id.rfind(L"creado:", 0)) && i.id.find(L'"') == i.id.npos && !Faces.asked.count(i.id) && !Exists(PosterPath(i.id, 0, 0))) { id = i.id; break; } if (id.empty()) return; Faces.asked.insert(id); Faces.busy = true;
+    std::thread([id] {
+        while (HasGame()) Sleep(5000); auto to = PosterPath(id, 0, 0); if (HANDLE h = Launch(L"--captura \"" + id + L"\" \"" + to + L"\"" + (id[0] == L'c' ? L" -1 640 360 0" : L""), BELOW_NORMAL_PRIORITY_CLASS)) { WaitForSingleObject(h, 95000); CloseHandle(h); }
+        bool ok = Exists(to); Log(L"Imagen que faltaba de %s: %s", id.c_str(), ok ? L"hecha" : L"no se ha podido"); Faces.made = ok ? id : L""; Faces.busy = false; if (P.wnd) PostMessageW(P.wnd, WMA_LIBRARY, 0, 0);
+    }).detach();
 }
 // Lo que se ofrece en la portada, de uno en uno y una sola vez cada cosa.
 static void NextNotice() {
+    if (!P.creator && P.page != PAGE_SETUP) { if (!Elder.state) { SeekElder(); Owed(); } else if (Elder.state == 2 && !Elder.dirs.empty() && !P.busy && P.notice != 4) { if (Bare() || OldRules(Elder.dirs.front())) Rejoin(); else { P.notice = 4; Repaint(); } return; } }
     if (P.notice || P.creator || P.page == PAGE_SETUP) return; if (CfgGet(L"aviso_inicio", L"").empty()) { if (Autostart()) CfgSet(L"aviso_inicio", L"1"); else { P.notice = 1; Repaint(); return; } }
     if (!CfgGet(L"aviso_traer", L"").empty()) return; static bool asked = false; if (!asked) { asked = true; LookAround(); } else if (P.looked && std::any_of(P.found.begin(), P.found.end(), [](auto& f) { return !f.have; })) { P.notice = 2; Repaint(); }
 }
 static void Notice(D2D1_RECT_F b, float a) {
     static int kind = 1; if (P.notice) kind = P.notice;      // mientras se va, sigue diciendo lo mismo
-    size_t n = P.found.size(); const wchar_t* icon = kind == 1 ? L"\xE7E8" : kind == 2 ? L"\xE896" : L"\xE895"; auto text = kind == 1 ? std::wstring(Tr(L"¿Que tu fondo aparezca solo al encender el PC?", L"Should your wallpaper appear by itself when the PC starts?")) : kind == 2 ? Tr(L"Tienes ", L"You have ") + std::to_wstring(n) + Tr(L" fondos de Wallpaper Engine o Lively. Puedes usarlos aquí.", L" wallpapers from Wallpaper Engine or Lively. You can use them here.") : Tr(L"Hay una versión nueva: la ", L"There is a new version: ") + P.newer + L".";
-    Fill(b, 12, C(kAcc, .16f * a)); Stroke({b.left + .5f, b.top + .5f, b.right - .5f, b.bottom - .5f}, 12, C(kAcc, .35f * a), 1); Text(icon, P.icon, {b.left + 16, b.top + 17, b.left + 40, b.bottom}, C(kGlow, a), CENTER); auto yes = kind == 1 ? Tr(L"Sí, al encender", L"Yes, at start-up") : kind == 2 ? Tr(L"Verlos", L"Show them") : Tr(L"Actualizar", L"Update"), no = kind == 1 ? Tr(L"No", L"No") : Tr(L"Ahora no", L"Not now"); float w1 = Width(yes, P.mid) + 54, w0 = Width(no, P.mid) + 54, x = b.right - 9; Text(text, P.body, {b.left + 52, b.top + 17, x - w1 - w0 - 24, b.bottom}, C(kText, a)); if (!P.notice || a < .9f) return;
-    Button(L"\xE73E", yes, {x - w1, b.top + 9, x, b.bottom - 9}, true, [] { int k = P.notice; P.notice = 0; if (k == 1) { CfgSet(L"aviso_inicio", L"1"); SetAutostart(true); Say(Tr(L"Hecho. Se cambia cuando quieras en Ajustes.", L"Done. Change it any time in Settings.")); } else if (k == 2) OpenBring(); else Update(); }, true);
-    Button(L"\xE711", no, {x - w1 - 8 - w0, b.top + 9, x - w1 - 8, b.bottom - 9}, false, [] { int k = std::exchange(P.notice, 0); if (k == 3) CfgSet(L"luego", P.newer); else CfgSet(k == 1 ? L"aviso_inicio" : L"aviso_traer", L"1"); }, true);
+    size_t n = P.found.size(); const wchar_t* icon = kind == 1 ? L"\xE7E8" : kind == 2 ? L"\xE896" : L"\xE895"; auto text = kind == 1 ? std::wstring(Tr(L"¿Que tu fondo aparezca solo al encender el PC?", L"Should your wallpaper appear by itself when the PC starts?")) : kind == 2 ? Tr(L"Tienes ", L"You have ") + std::to_wstring(n) + Tr(L" fondos de Wallpaper Engine o Lively. Puedes usarlos aquí.", L" wallpapers from Wallpaper Engine or Lively. You can use them here.") : kind == 4 ? std::wstring(Tr(L"Hay fondos tuyos en otra copia del programa. ¿Los traigo?", L"Another copy of the app has wallpapers of yours. Bring them here?")) : Tr(L"Hay una versión nueva: la ", L"There is a new version: ") + P.newer + L".";
+    Fill(b, 12, C(kAcc, .16f * a)); Stroke({b.left + .5f, b.top + .5f, b.right - .5f, b.bottom - .5f}, 12, C(kAcc, .35f * a), 1); Text(icon, P.icon, {b.left + 16, b.top + 17, b.left + 40, b.bottom}, C(kGlow, a), CENTER); auto yes = kind == 1 ? Tr(L"Sí, al encender", L"Yes, at start-up") : kind == 2 ? Tr(L"Verlos", L"Show them") : kind == 4 ? Tr(L"Traerlos", L"Bring them") : Tr(L"Actualizar", L"Update"), no = kind == 1 ? Tr(L"No", L"No") : Tr(L"Ahora no", L"Not now"); float w1 = Width(yes, P.mid) + 54, w0 = Width(no, P.mid) + 54, x = b.right - 9; Text(text, P.body, {b.left + 52, b.top + 17, x - w1 - w0 - 24, b.bottom}, C(kText, a)); if (!P.notice || a < .9f) return;
+    Button(L"\xE73E", yes, {x - w1, b.top + 9, x, b.bottom - 9}, true, [] { int k = P.notice; P.notice = 0; if (k == 1) { CfgSet(L"aviso_inicio", L"1"); SetAutostart(true); Say(Tr(L"Hecho. Se cambia cuando quieras en Ajustes.", L"Done. Change it any time in Settings.")); } else if (k == 2) OpenBring(); else if (k == 4) Rejoin(); else Update(); }, true);
+    Button(L"\xE711", no, {x - w1 - 8 - w0, b.top + 9, x - w1 - 8, b.bottom - 9}, false, [] { int k = std::exchange(P.notice, 0); if (k == 3) CfgSet(L"luego", P.newer); else if (k == 4) { for (auto& d : Elder.dirs) OldDone(d); Elder.dirs.clear(); } else CfgSet(k == 1 ? L"aviso_inicio" : L"aviso_traer", L"1"); }, true);
 }
 
 static void MakeShortcut() {
@@ -1017,7 +1026,7 @@ static void About(float slide) {
     for (int k = 0; k < 3; k++) { D2D1_RECT_F b{l + (cw + gap) * k, y, l + (cw + gap) * k + cw, y + 158}; Fill(b, 14, C(0xFFFFFF, .045f)); Stroke({b.left + .5f, b.top + .5f, b.right - .5f, b.bottom - .5f}, 14, C(0xFFFFFF, .07f), 1);
         Text(info[k].icon, P.icon, {b.left + 18, b.top + 18, b.left + 42, b.top + 42}, C(info[k].color), CENTER); Text(info[k].title, P.head, {b.left + 18, b.top + 48, b.right - 12, b.top + 74}, C(kText)); Text(info[k].text, P.wrap, {b.left + 18, b.top + 78, b.right - 16, b.bottom - 8}, C(kDim)); }
     y += 184; Text(Tr(L"Cómo se usa", L"How to use it"), P.head, {l, y, r, y + 26}, C(kText)); y += 34;
-    for (auto t : {Tr(L"Haz clic en un fondo para ponerlo. Se guarda solo.", L"Click a wallpaper to use it. It is saved by itself."), Tr(L"Arrastra o pega (Ctrl+V) vídeos, imágenes o carpetas para añadirlos. Tus archivos originales no se tocan.", L"Drop or paste (Ctrl+V) videos, images or folders to add them. Your original files are not touched."), Tr(L"También puedes pegar la dirección de un vídeo, por ejemplo de YouTube.", L"You can also paste the address of a video, for example from YouTube."), Tr(L"«Personalizar» cambia cualquier fondo: voltear, girar, colores, 94 efectos o un reloj encima. El original no se toca.", L"\"Customise\" changes any wallpaper: flip, turn, colours, 94 effects or a clock on top. The original is not touched."), Tr(L"«Crear» abre Light Creator, para hacer los tuyos por capas.", L"\"Create\" opens Light Creator, to make your own with layers."), Tr(L"Puedes cerrar esta ventana: el fondo sigue. Se vuelve a abrir desde el icono junto al reloj.", L"You can close this window: the wallpaper stays. Open it again from the icon next to the clock.")}) {
+    for (auto t : {Tr(L"Haz clic en un fondo para ponerlo. Se guarda solo.", L"Click a wallpaper to use it. It is saved by itself."), Tr(L"Arrastra o pega (Ctrl+V) vídeos, imágenes o carpetas para añadirlos. Tus archivos originales no se tocan.", L"Drop or paste (Ctrl+V) videos, images or folders to add them. Your original files are not touched."), Tr(L"También puedes pegar la dirección de un vídeo, por ejemplo de YouTube.", L"You can also paste the address of a video, for example from YouTube."), Tr(L"«Personalizar» cambia cualquier fondo: voltear, girar, colores, 108 efectos o un reloj encima. El original no se toca.", L"\"Customise\" changes any wallpaper: flip, turn, colours, 108 effects or a clock on top. The original is not touched."), Tr(L"«Crear» abre Light Creator, para hacer los tuyos por capas.", L"\"Create\" opens Light Creator, to make your own with layers."), Tr(L"Puedes cerrar esta ventana: el fondo sigue. Se vuelve a abrir desde el icono junto al reloj.", L"You can close this window: the wallpaper stays. Open it again from the icon next to the clock.")}) {
         P.br->SetColor(C(kAcc)); P.rt->FillEllipse({{l + 5, y + 11}, 3, 3}, P.br); Text(t, P.body, {l + 20, y, r, y + 22}, C(0xCDD3E6)); y += 27; }
     y += 18; float bw = std::min(250.f, (r - l - 3 * gap) / 4);
     Button(L"\xE8B7", Tr(L"Abrir mis fondos", L"Open my wallpapers"), {l, y, l + bw, y + 42}, false, [] { CreateDirectoryW(LibraryDir().c_str(), nullptr); ShellExecuteW(P.wnd, L"open", LibraryDir().c_str(), nullptr, nullptr, SW_SHOW); }, true);
@@ -1049,7 +1058,7 @@ static void Edited() {      // un cuadro de texto ha cambiado mientras se escrib
 }
 static D2D1_RECT_F FrameButton(int k) { float x = P.w - 52 - 46 * float(k); return {x, 7, x + 42, 39}; }     // 0 cerrar, 1 maximizar, 2 minimizar
 static void Toast(ULONGLONG now) {
-    float show = To(L"aviso", !P.message.empty() && now - P.messageAt < 6000 ? 1.f : 0.f); if (show < .01f) return; bool two = Width(P.message, P.mid) + 48 > P.w - 200; float w = two ? P.w - 200 : Width(P.message, P.mid) + 48, cx = ((P.creator ? 0 : kNav) + P.w) / 2, y = P.h - 26 - 46 * show - (!P.creator && P.page == PAGE_HOME && !P.chosen.empty() ? 76 : 0); D2D1_RECT_F b{cx - w / 2, y, cx + w / 2, y + 44}; for (int g = 6; g > 0; g--) Stroke({b.left - g, b.top - g + 3, b.right + g, b.bottom + g + 3}, 22.f + g, Raw(0, .06f * show), 2); Fill(b, 22, C(0xF4F5F9, show)); if (two) { Text(P.message, P.wrap, {b.left + 20, b.top + 5, b.right - 20, b.bottom}, C(0x12141C, show), CENTER); return; } Text(P.message, P.mid, {b.left + 14, b.top + 12, b.right - 14, b.bottom}, C(0x12141C, show), CENTER);
+    float show = To(L"aviso", !P.message.empty() && now - P.messageAt < 6000 ? 1.f : 0.f); if (show < .01f) return; bool two = Width(P.message, P.mid) + 48 > P.w - 200; float w = two ? P.w - 200 : Width(P.message, P.mid) + 48, cx = ((P.creator ? 0 : kNav) + P.w) / 2, y = P.h - 26 - 46 * show - (!P.creator && P.page == PAGE_HOME && !P.chosen.empty() ? 76 : 0) - 92 * To(L"aldia", U_.phase != UP_IDLE ? 1.f : 0.f); D2D1_RECT_F b{cx - w / 2, y, cx + w / 2, y + 44}; for (int g = 6; g > 0; g--) Stroke({b.left - g, b.top - g + 3, b.right + g, b.bottom + g + 3}, 22.f + g, Raw(0, .06f * show), 2); Fill(b, 22, C(0xF4F5F9, show)); if (two) { Text(P.message, P.wrap, {b.left + 20, b.top + 5, b.right - 20, b.bottom}, C(0x12141C, show), CENTER); return; } Text(P.message, P.mid, {b.left + 14, b.top + 12, b.right - 14, b.bottom}, C(0x12141C, show), CENTER);
 }
 static void Frame_() { const wchar_t* glyph[] = {L"\xE8BB", IsZoomed(P.wnd) ? L"\xE923" : L"\xE922", L"\xE921"}; for (int k = 0; k < 3; k++) { auto b = FrameButton(k); float hot = To(L"marco" + std::to_wstring(k), P.frameHot == k + 1 ? 1.f : 0.f); Fill(b, 8, k ? C(0xFFFFFF, .14f * hot) : C(0xE0473F, hot)); Text(glyph[k], P.iconS, {b.left, b.top + 9, b.right, b.bottom}, C(0xFFFFFF, .9f), CENTER); } }
 // ---------- Recién descargado ----------
@@ -1082,7 +1091,7 @@ static void Welcome(float slide) {
 static void Rail() {      // navegación: un foco cae desde el borde sobre la página en la que estás
     static const struct { const wchar_t *es, *en; } nav[] = {{L"Inicio", L"Home"}, {L"Crear", L"Create"}, {L"Galería", L"Gallery"}, {L"Personalizar", L"Customise"}, {L"Pantallas", L"Screens"}, {L"Ajustes", L"Settings"}, {L"Acerca de", L"About"}}; float xs[7], ws[7], x = kPad + 50; for (int k = 0; k < 7; k++) { xs[k] = x; ws[k] = Width(Tr(nav[k].es, nav[k].en), P.mid); x += ws[k] + 32; }
     float sel = To(L"seccion", float(P.page > PAGE_ABOUT ? PAGE_HOME : P.page)); int a = std::clamp(int(sel), 0, 6), b0 = std::min(a + 1, 6); float f = sel - a, sx = xs[a] + (xs[b0] - xs[a]) * f, sw = ws[a] + (ws[b0] - ws[a]) * f; Halo({sx + sw / 2, -4}, 34 + sw * .9f, 62, kAcc, .60f); FillAcc({sx, 0, sx + sw, 3}, 1.5f); Logo(kPad + 14, 30, 30, false);
-    for (int k = 0; k < 7; k++) { D2D1_RECT_F b{xs[k] - 15, 8, xs[k] + ws[k] + 15, 50}; int i = AddHit(b, [k] { if (P.page != k) { GoPage(k); return; } P.scroll = 0; if (k == PAGE_GALLERY) ToShop(); }); float hot = To(L"nav" + std::to_wstring(k), P.hot == i ? 1.f : 0.f), on = std::max(0.f, 1 - std::abs(sel - k)); Fill({b.left, 12, b.right, 48}, 10, C(0xFFFFFF, .07f * hot * (1 - on))); Text(Tr(nav[k].es, nav[k].en), P.mid, {b.left, 20, b.right, 46}, Mix(0xBDC2D1, 0xFFFFFF, std::max(on, hot)), CENTER); FocusRing(i, b, 10); }
+    for (int k = 0; k < 7; k++) { D2D1_RECT_F b{xs[k] - 15, 8, xs[k] + ws[k] + 15, 50}; int i = AddHit(b, [k] { if (P.page != k || k == PAGE_EFFECTS) { GoPage(k); return; } P.scroll = 0; if (k == PAGE_GALLERY) ToShop(); }); float hot = To(L"nav" + std::to_wstring(k), P.hot == i ? 1.f : 0.f), on = std::max(0.f, 1 - std::abs(sel - k)); Fill({b.left, 12, b.right, 48}, 10, C(0xFFFFFF, .07f * hot * (1 - on))); Text(Tr(nav[k].es, nav[k].en), P.mid, {b.left, 20, b.right, 46}, Mix(0xBDC2D1, 0xFFFFFF, std::max(on, hot)), CENTER); FocusRing(i, b, 10); }
     SeekDoor(xs[6] + ws[6] + 24);
 }
 static int StudioBeat();
@@ -1095,7 +1104,7 @@ static void Compose() {      // toda la ventana, de atrás adelante
         P.maxScroll = 0; if (page == PAGE_HOME) Home(slide); else if (page == PAGE_CREATE) Create(slide); else if (page == PAGE_GALLERY) Gallery(slide); else if (page == PAGE_EFFECTS) Personal(slide); else if (page == PAGE_SCREENS) ScreensPage(slide); else if (page == PAGE_SETTINGS) Settings(slide); else if (page == PAGE_BRING) Bring(slide); else if (page == PAGE_SETUP) Welcome(slide); else About(slide);
         if (glide) P.rt->SetTransform(D2D1::Matrix3x2F::Identity()); if (in < .99f) Fill({kNav, 0, P.w, P.h}, 0, C(kInk, (1 - in) * .85f)); if (page != PAGE_SETUP) { Scrollbar(); Dusk dusk(page == PAGE_HOME && HeroEnd > kTop + 30); Rail(); }
     }
-    Ripple(); if (float v = To(L"telon", 1.f); v < .99f) Fill({0, 0, P.w, P.h}, 0, C(kInk, (1 - v) * .75f)); if (!P.creator || E.phase >= 9) { Dusk dusk(P.page == PAGE_HOME && HeroEnd > kTop + 30); Frame_(); } Toast(GetTickCount64()); if (!P.creator) Drawer(); P.hot = hot0; P.focus = focus0; if (Bk.on) DrawSeek(); else if (!veil && !P.drawer) DrawGuide(); if (K_.on) DrawPick(); if (Ak.on) DrawAsk(); else if (!P.menu.empty()) DrawMenu(); else if (!K_.on && !Bk.on) DrawTip(); if (P.keys && !Ringed && P.focus >= 0 && P.focus < (int)P.hits.size()) if (auto& q = P.hits[P.focus]; q.r.right - q.r.left < P.w * .9f && (!q.scrolls || (q.r.bottom > P.clipTop && q.r.top < P.clipBottom))) FocusRing(P.focus, q.r, 8); CodeDrawn(false); if (!P.ghost) Speak();
+    Ripple(); if (float v = To(L"telon", 1.f); v < .99f) Fill({0, 0, P.w, P.h}, 0, C(kInk, (1 - v) * .75f)); if (!P.creator || E.phase >= 9) { Dusk dusk(P.page == PAGE_HOME && HeroEnd > kTop + 30); Frame_(); } Toast(GetTickCount64()); if (!P.creator) { UpCard(); Drawer(); } P.hot = hot0; P.focus = focus0; if (Bk.on) DrawSeek(); else if (!veil && !P.drawer) DrawGuide(); if (K_.on) DrawPick(); if (Ak.on) DrawAsk(); else if (!P.menu.empty()) DrawMenu(); else if (!K_.on && !Bk.on) DrawTip(); if (P.keys && !Ringed && P.focus >= 0 && P.focus < (int)P.hits.size()) if (auto& q = P.hits[P.focus]; q.r.right - q.r.left < P.w * .9f && (!q.scrolls || (q.r.bottom > P.clipTop && q.r.top < P.clipBottom))) FocusRing(P.focus, q.r, 8); CodeDrawn(false); if (!P.ghost) Speak();
 }
 static void Doze(bool on);
 static void Send(const std::vector<RECT>& dirty, HRESULT hr) {
@@ -1190,7 +1199,7 @@ static LRESULT CALLBACK PanelProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WMA_FRAME: Frame(); return 0;
     case WMA_LEAF: InterlockedExchange(&Mi.told, 0); Repaint(); return 0;
     case WMA_GPU: if (P.rough) { DropTarget(); Repaint(); } return 0;
-    case WMA_LIBRARY: Stir(); Refresh(); Tc.clear(); Repaint(); return 0;
+    case WMA_LIBRARY: if (!Faces.busy) Faces.fresh = std::exchange(Faces.made, L""); if (!Faces.fresh.empty()) { AcquireSRWLockExclusive(&Mi.lock); Mi.done.erase(Faces.fresh); Mi.done.erase(Faces.fresh + L"\x1"); ReleaseSRWLockExclusive(&Mi.lock); } Stir(); Refresh(); Tc.clear(); Repaint(); return 0;
     case WM_GETMINMAXINFO: { if (P.creator && E.phase < 9) { ((MINMAXINFO*)lp)->ptMinTrackSize = {200, 120}; return 0; } RECT wa; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0); auto i = (MINMAXINFO*)lp; i->ptMinTrackSize = {std::min(LONG(1000 * P.dpi), wa.right - wa.left), std::min(LONG(640 * P.dpi), wa.bottom - wa.top)}; return 0; }
     case WM_DPICHANGED: {
         P.dpi = Sized(LOWORD(wp)); DropTarget(); auto r = (RECT*)lp;
@@ -1208,7 +1217,7 @@ static LRESULT CALLBACK PanelProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONUP: { bool had = std::exchange(P.press, false); P.writing = false; Repaint(); if (P.pad) { auto f = P.pad; P.pad = nullptr; ReleaseCapture(); f(2, x, y); Repaint(); return 0; } if (P.drag) { P.drag = nullptr; ReleaseCapture(); return 0; } if (!had) return 0; ReleaseCapture(); P.mouse = {x, y}; int i = HitAt(x, y); if (i >= 0) { auto& q = P.hits[i].r; if (P.down.x < q.left || P.down.x >= q.right || P.down.y < q.top || P.down.y >= q.bottom) return 0; /* soltar en otro sitio es arrepentirse */ } auto was = P.edit; P.inBox = false; Activate(i); if (!was.empty() && P.edit == was && !P.inBox) EndEdit(true); return 0; }
     case WM_CHAR: if (Ak.on || !P.menu.empty()) return 0; if (P.edit.empty()) CodeChar(wchar_t(wp)); else if (wp >= 32 && wp != 127) Insert(std::wstring(1, wchar_t(wp))); return 0;
     case WM_KILLFOCUS: EndEdit(true); break;
-    case WM_COPYDATA: { auto c = (COPYDATASTRUCT*)lp; if (P.creator && c->dwData == 2 && c->cbData >= 4) { std::wstring s((wchar_t*)c->lpData, c->cbData / 2 - 1); if (E.phase < 9) E.arg = s; else if (MayLose()) { if (s == L"nuevo") StartSheet(); else Start(s); } Repaint(); return TRUE; } if (c->dwData != 1 || c->cbData < 4) return 0; std::wstring s((wchar_t*)c->lpData, c->cbData / 2 - 1); if (IsIconic(w)) ShowWindow(w, SW_RESTORE); P.page = PAGE_HOME; Outside = true; Add(s); Outside = false; Repaint(); return TRUE; }
+    case WM_COPYDATA: { auto c = (COPYDATASTRUCT*)lp; if (P.creator && c->dwData == 2 && c->cbData >= 4) { std::wstring s((wchar_t*)c->lpData, c->cbData / 2 - 1); if (E.phase < 9) E.arg = s; else if (MayLose()) { if (s == L"nuevo") StartSheet(); else Start(s); } Repaint(); return TRUE; } if (c->dwData != 1 || c->cbData < 4) return 0; std::wstring s((wchar_t*)c->lpData, c->cbData / 2 - 1); if (IsIconic(w)) ShowWindow(w, SW_RESTORE); if (s == L"actualizar") { Update(); return TRUE; } P.page = PAGE_HOME; Outside = true; Add(s); Outside = false; Repaint(); return TRUE; }
     case WM_DISPLAYCHANGE: { size_t had = P.mons.size(); Detect(); Sync(); if (P.mons.size() > had) Say(Tr(L"Pantalla nueva detectada: ya tiene fondo. Ajústala en «Pantallas».", L"New screen detected and ready. Adjust it in Screens.")); Repaint(); return 0; }
     case WM_RBUTTONUP: { P.mouse = {x, y}; P.keys = false; if (!P.menu.empty()) { P.menu.clear(); Repaint(); return 0; } int i = HitAt(x, y); if (i >= 0 && P.hits[i].alt) { auto f = P.hits[i].alt; f(); } return 0; }
     case WM_MOUSEWHEEL: { POINT q{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(w, &q); float qx = q.x / P.dpi, qy = q.y / P.dpi; int by = GET_WHEEL_DELTA_WPARAM(wp); if (Ak.on || K_.on || SeekWheel(by)) return 0; if (P.menu.empty() && CodeWheel(by, qx, qy)) return 0; if (P.menu.empty() && (P.creator ? StudioWheel(by, qx, qy) : P.page == PAGE_EFFECTS && PersonalWheel(by, qx, qy))) return 0; } if (!P.creator && GetKeyState(VK_CONTROL) < 0) { GrowBy(GET_WHEEL_DELTA_WPARAM(wp)); return 0; } if (!P.menu.empty()) P.menu.clear(); P.scroll = std::clamp(P.scroll - GET_WHEEL_DELTA_WPARAM(wp) * .8f, 0.f, P.maxScroll); Repaint(); return 0;
@@ -1267,7 +1276,7 @@ static LRESULT CALLBACK PanelProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         if (IsIconic(w)) { if (P.rt && ++P.away > 6) DropTarget(); return 0; } P.away = 0;      // minimizada un rato: se devuelve hasta la gráfica
         if (P.covered && P.swap && !IsIconic(w) && P.swap->Present(0, DXGI_PRESENT_TEST) == S_OK) { P.covered = false; Stir(); Repaint(); }      // al destaparla despierta sola, sin esperar al ratón
         if (!P.asleep) { ULONGLONG t = GetTickCount64(); if (!P.touched) P.touched = t; bool idle = t - P.touched > (P.creator ? 60000u : 12000u), work = P.moving || P.press || P.busy || !Sm.now.empty() || !Sm.want.empty() || P.pad || P.drag || (P.creator && E.phase < 9) || (P.messageAt && t - P.messageAt < 6000); if ((idle || (P.covered && !Aside())) && !work) Doze(true); }
-        if (!P.creator && !P.asleep && GetTickCount64() - P.born > 1500) { static bool day = false; if (!day) { day = true; Newest(); if (NewsDue()) LookNews(); } NextNotice(); }
+        if (!P.creator && !P.asleep && GetTickCount64() - P.born > 1500) { static bool day = false; if (!day) { day = true; Newest(); if (NewsDue()) LookNews(); } NextNotice(); Portraits(); }
         if (P.creator) { if (P.messageAt && GetTickCount64() - P.messageAt > 6000) { P.messageAt = 0; Repaint(); } return 0; }
         if (!P.asleep && AskSound()) Repaint();      // a la vista, siempre al día
         // Refresco del estado, solo con el panel abierto.
@@ -1345,7 +1354,7 @@ int RunPanel(HINSTANCE hi, const std::wstring& add, bool setup) {
     Reveal();
     if (big) ShowWindow(P.wnd, SW_MAXIMIZE); if (Tracing()) Log(L"panel listo en %d ms", int(GetTickCount64() - t0));
     if (!setup && P.current.empty()) { UpdateWindow(P.wnd); auto was = CfgGet(L"puesto", L""); Use(std::any_of(P.items.begin(), P.items.end(), [&](auto& i) { return i.id == was; }) ? was : L"escena:ondas"); }     // primera vez: empieza con el mar de puntos, o con el que llevaba la copia
-    if (!add.empty()) { Outside = true; Add(add); Outside = false; }
+    if (!setup) { UpDone(); TendSoon(); } if (add == L"actualizar") Update(); else if (!add.empty()) { Outside = true; Add(add); Outside = false; }
     SweepTemp(); MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
     Bye();
 }

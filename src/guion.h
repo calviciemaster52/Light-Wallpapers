@@ -40,8 +40,8 @@ private:
     std::unique_ptr<Code> c;
 };
 
-// Efectos y generadores propios: de guion a HLSL. Devuelve el cuerpo listo para compilar; falla con su línea si pide algo que la gráfica no puede hacer.
-struct Pixel { std::string hlsl; std::vector<Dial> dials; bool flows = false, listens = false, looks = false, reads = false; std::vector<Fault> faults; bool ok() const { return faults.empty() && !hlsl.empty(); } };
+// Efectos y generadores propios: de guion a HLSL. Devuelve el cuerpo listo para compilar; falla con su línea si pide algo que la gráfica no puede hacer. cost: el trabajo por punto, contando las vueltas
+struct Pixel { std::string hlsl; std::vector<Dial> dials; bool flows = false, listens = false, looks = false, reads = false; long long cost = 0; std::vector<Fault> faults; bool ok() const { return faults.empty() && !hlsl.empty(); } };
 Pixel ToPixel(const std::string& source);
 
 struct Word { const char *es, *en; const wchar_t *what, *whatEn; int kind; };      // kind: 0 palabra clave, 1 función, 2 dato, 3 función solo para efectos

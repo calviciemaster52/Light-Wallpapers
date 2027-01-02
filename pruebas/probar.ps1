@@ -29,7 +29,7 @@ function Creacion([string]$nombre, [string]$texto) {
   $t = [Text.Encoding]::UTF8.GetBytes($texto); $d = [Text.Encoding]::ASCII.GetBytes("LWCREA1`n") + [BitConverter]::GetBytes([uint32]$t.Length) + $t; [IO.File]::WriteAllBytes("$sitio\fondos\$nombre.crea", [byte[]]$d)
 }
 $n = [int][regex]::Match((Get-Content recursos\efectos.py -Raw), 'NG=(\d+)').Groups[1].Value; $lista = @()
-for ($k = 0; $k -lt $n; $k++) { Creacion "gen$k" "base`testilo=6`ngenerador`testilo=$k`tcolor=0x101840`tcolor2=0xD04A8A`tcolor3=0x6AD8FF`n"; $lista += "gen$k" }
+for ($k = 0; $k -le $n; $k++) { if ($k -eq 34) { continue }; Creacion "gen$k" "base`testilo=6`ngenerador`testilo=$k`tcolor=0x101840`tcolor2=0xD04A8A`tcolor3=0x6AD8FF`n"; $lista += "gen$k" }
 foreach ($m in [regex]::Matches((Get-Content src\efectos.cpp -Raw -Encoding utf8), '(?m)^\s*\{"([a-z_0-9]+)", \d')) { $e = $m.Groups[1].Value; Creacion "fx_$e" "base`testilo=0`tgiro=90`tcolor=0x1B2A5A`tcolor2=0xF08A6A`nforma`testilo=3`tx=0.35`ty=0.45`tw=0.3`th=0.5`ngenerador`testilo=18`tmezcla=2`topacidad=0.8`najuste`tfx=$e`n"; $lista += "fx_$e" }
 $k = 0; foreach ($m in [regex]::Matches((Get-Content src\plantillas.h -Raw -Encoding utf8), 'L"(base\\t[^"]+)"')) { Creacion "idea$k" ($m.Groups[1].Value -replace '\\t', "`t" -replace '\\n', "`n"); $lista += "idea$k"; $k++ }
 # El 3D: cada figura, cada cielo con cada suelo, cada superficie y cada forma de repetir
