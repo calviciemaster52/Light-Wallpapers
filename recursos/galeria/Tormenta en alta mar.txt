@@ -1,0 +1,6 @@
+# Naturaleza
+base	estilo=6
+generador	estilo=9	color=0x04070F	color2=0x1C3348	color3=0x9CC4DC	cantidad=0.35	fuerza=0.4	ritmo=1.6
+generador	estilo=15	color=0x000000	color2=0x5A7CFF	color3=0xDCE8FF	mezcla=1	cantidad=0.25	fuerza=0.7	ritmo=0.45	mascara=4	mgiro=180	my=0.42	mh=0.25	mw=1
+particulas	estilo=1	cantidad=0.75	giro=14	color=0xCFE2FF	opacidad=0.7
+ajuste	fx=vineta:1:0.7:0.75:0.7

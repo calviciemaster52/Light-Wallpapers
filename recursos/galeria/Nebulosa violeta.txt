@@ -1,0 +1,5 @@
+# Espacio,Relajante
+base	estilo=6
+generador	estilo=0	color=0x0A0618	color2=0x8A3CD0	color3=0x2A78E0	cantidad=0.45	fuerza=0.7	ritmo=0.6	fondo=0.2
+generador	estilo=20	color=0x000000	color2=0x6A7CFF	color3=0xE8E0FF	mezcla=2	opacidad=0.45	ritmo=0.5	fondo=0.5
+ajuste	fx=resplandor:1:0.7:0.5:0.5	fx=vineta:1:0.5:0.8:0.7

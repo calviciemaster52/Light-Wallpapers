@@ -1,0 +1,6 @@
+# Retro,Ciencia ficción
+base	estilo=6
+generador	estilo=2	color=0x12042E	color2=0xFF4A8A	color3=0x38E0FF	cantidad=0.45	ritmo=1.3
+generador	estilo=23	color=0x12042E	color2=0xFF4A8A	color3=0xFFD36A	mezcla=2	opacidad=0.95	escala=0.9	y=0.34
+particulas	estilo=5	cantidad=0.45
+ajuste	fx=aberracion:1:0.25:1	fx=lineas:1:0.1:0.12:1	fx=resplandor:1:0.6:0.5:0.4

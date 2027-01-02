@@ -1,0 +1,15 @@
+build/
+dist/
+privado/
+pruebas/salida/
+pruebas/sitio/
+pruebas/salida_copia/
+pruebas/sitio_instalar/
+pruebas/sitio_raton/
+pruebas/sitio_buscador/
+pruebas/sitio_firma/
+pruebas/sitio_actualizar/
+*.pem
+*clave-privada*
+pruebas/sitio_ajustes/
+pruebas/sitio_convertir/

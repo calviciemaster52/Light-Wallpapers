@@ -1,0 +1,4 @@
+# Minimalista,Relajante
+base	estilo=6
+generador	estilo=17	color=0xEAF2F4	color2=0x7FB4C8	color3=0xF4B8A0	cantidad=0.5	fuerza=0.95	ritmo=0.3
+ajuste	fx=grano:1:0.2:0.05:0

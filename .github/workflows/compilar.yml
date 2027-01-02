@@ -1,0 +1,174 @@
+# Compila y prueba en Windows cada cambio. En main, si hay notas nuevas en «novedades», publica la versión.
+name: Compilar
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Las acciones van fijadas por su huella: aunque alguien cambie la etiqueta «v6» por otra cosa, aquí entra la que se revisó.
+
+concurrency:
+  group: compilar-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # El lenguaje de guiones no depende de Windows: se prueba aparte, con el compilador vigilando cada acceso a memoria.
+  lenguaje:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803      # v6
+        with: { persist-credentials: false }
+      - name: Probar el lenguaje, los comportamientos, las recetas, los modelos 3D y el buscador
+        run: |
+          set -e; for t in prueba comportamientos recetas; do g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc pruebas/guion/$t.cpp src/guion*.cpp -o /tmp/$t & done; g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc pruebas/malla/prueba.cpp src/malla.cpp -o /tmp/malla & wait
+          g++ -std=c++20 -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -Isrc pruebas/entender/prueba.cpp -o /tmp/entender; /tmp/entender
+          /tmp/malla; /tmp/prueba; /tmp/comportamientos; /tmp/recetas escribir pruebas/guion/muestras.txt
+          git diff --exit-code pruebas/guion/muestras.txt || { echo '::error::Las muestras no están al día: ejecuta pruebas/guion/recetas.cpp con «escribir»'; exit 1; }
+
+  windows:
+    # Los cambios de este mismo repositorio ya se compilan al subirlos; aquí entran los de otras personas.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803      # v6
+        with: { persist-credentials: false }
+
+      - name: La versión es la misma en todas partes
+        id: version
+        shell: pwsh
+        run: |
+          $v = [regex]::Match((Get-Content src/common.h -Raw), 'APP_VERSION\s+L"([\d.]+)"').Groups[1].Value
+          $rc = [regex]::Match((Get-Content recursos/fondo.rc -Raw), '"FileVersion", "([\d.]+)"').Groups[1].Value
+          $num = [regex]::Match((Get-Content recursos/fondo.rc -Raw), 'FILEVERSION (\d+),(\d+)'); $num = $num.Groups[1].Value + '.' + $num.Groups[2].Value
+          if (!$v -or $v -ne $rc -or $v -ne $num) { Write-Host "::error::common.h dice $v y fondo.rc dice $rc y $num"; exit 1 }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      # Compilar los efectos tarda varios minutos en un PC normal y casi nunca cambian.
+      - id: sombreadores
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25      # v5
+        with:
+          path: build/gen
+          key: sombreadores-${{ hashFiles('shaders/**', 'compilar.cmd') }}
+
+      - name: Compilar
+        shell: pwsh
+        run: |
+          $todo = if ('${{ steps.sombreadores.outputs.cache-hit }}' -eq 'true') { 'rapido' } else { '' }
+          cmd /c "compilar.cmd $todo 2>&1" | Tee-Object -Variable salida; $c = $LASTEXITCODE
+          # Errores y avisos, a la vista en el propio cambio
+          $salida | Where-Object { $_ -match '(error|warning) (X|C|LNK|RC)\d+' } | Select-Object -Unique -First 20 | ForEach-Object { $t = if ($_ -match 'error') { 'error' } else { 'warning' }; Write-Host "::${t}::$_" }
+          exit $c
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f      # v6
+        with:
+          name: Light-Wallpapers
+          path: dist/
+          if-no-files-found: error
+
+  # Cada prueba, en su propia máquina y todas a la vez. Comparten nombres de ventana y ajustes de Windows: en la misma se estorbarían.
+  pruebas:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false      # aunque falle una, las demás terminan: así se ven todos los fallos de una vez
+      matrix:
+        prueba: [probar, raton, buscador, selector, ajustes, convertir, instalar, firma, actualizar]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803      # v6
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131      # v7
+        with:
+          name: Light-Wallpapers
+          path: dist
+
+      - name: ${{ matrix.prueba }}
+        shell: pwsh
+        run: ./pruebas/${{ matrix.prueba }}.ps1 ${{ matrix.prueba == 'ajustes' && '-Estricto' || '' }}
+
+      # Con «[capturas]» en el mensaje del cambio, las fotos van también al registro, para quien no pueda bajar el artefacto.
+      - name: Capturas en el registro
+        if: always() && contains(github.event.head_commit.message, '[capturas]')
+        shell: pwsh
+        run: |
+          if (!(Test-Path pruebas/salida)) { 'Esta prueba no hace fotos.'; exit 0 }
+          Add-Type -AssemblyName System.Drawing
+          $jpg = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | ? MimeType -eq 'image/jpeg'; $q = [Drawing.Imaging.EncoderParameters]::new(1); $q.Param[0] = [Drawing.Imaging.EncoderParameter]::new([Drawing.Imaging.Encoder]::Quality, [long]80)
+          Get-ChildItem pruebas/salida/*.png | % { $b = [Drawing.Bitmap]::new($_.FullName); $m = [IO.MemoryStream]::new(); $b.Save($m, $jpg, $q); $b.Dispose(); $t = [Convert]::ToBase64String($m.ToArray()); Write-Host "@@ $($_.BaseName) $($t.Length)"; for ($i = 0; $i -lt $t.Length; $i += 4000) { Write-Host ('@= ' + $t.Substring($i, [Math]::Min(4000, $t.Length - $i))) } }
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f      # v6
+        if: always()
+        with:
+          name: prueba-${{ matrix.prueba }}
+          path: pruebas/salida/
+          if-no-files-found: ignore
+
+  # Publicar es deliberado: solo en main, si existe novedades/v<versión>.md y esa versión no está publicada ya.
+  toca:
+    needs: [windows, pruebas, lenguaje]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      si: ${{ steps.mira.outputs.si }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      V: v${{ needs.windows.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803      # v6
+        with: { persist-credentials: false }
+      - name: ¿Toca publicar?
+        id: mira
+        run: |
+          if [ ! -f "novedades/$V.md" ]; then echo "Sin notas para $V: no se publica."; exit 0; fi
+          if gh release view "$V" >/dev/null 2>&1; then echo "$V ya está publicada."; exit 0; fi
+          echo "si=1" >> "$GITHUB_OUTPUT"
+
+  # El «environment» se llama «publicar»: aquí se espera a que el dueño dé su aprobación, y solo sirve para la rama main.
+  publicar:
+    needs: [windows, toca]
+    if: needs.toca.outputs.si == '1'
+    runs-on: ubuntu-latest
+    environment: publicar
+    permissions:
+      contents: write
+      id-token: write          # para el certificado de origen
+      attestations: write
+    env:
+      V: v${{ needs.windows.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803      # v6
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131      # v7
+        with:
+          name: Light-Wallpapers
+          path: programa
+
+      # La clave solo la ve este paso. firmar.py comprueba la firma con la clave pública del programa antes de darla por buena.
+      - name: Firmar
+        env:
+          CLAVE_FIRMA: ${{ secrets.CLAVE_FIRMA }}
+        run: |
+          python3 -I recursos/firmar.py programa/LightWallpapers.exe "${V#v}" src/firma.cpp
+          { cat "novedades/$V.md"; printf '\n<!-- lw-firma:%s -->\n' "$(tr -d '\n' < programa/LightWallpapers.exe.firma)"; } > notas.md
+
+      # Certificado de origen: GitHub deja constancia pública de que el archivo salió de este repositorio y de este cambio.
+      # Cualquiera lo comprueba con: gh attestation verify LightWallpapers.exe --repo calviciemaster52/Light-Wallpapers
+      - name: Certificar
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8      # v4.2.2
+        with:
+          subject-path: programa/LightWallpapers.exe
+
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$V" programa/LightWallpapers.exe --target "$GITHUB_SHA" --title "Light Wallpapers ${V#v}" --notes-file notas.md --latest

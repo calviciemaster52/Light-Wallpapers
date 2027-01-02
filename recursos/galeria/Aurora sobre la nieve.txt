@@ -1,0 +1,5 @@
+# Naturaleza,Relajante
+base	estilo=6
+generador	estilo=10	color=0x04102A	color2=0x3AF0B0	color3=0x5A7CFF	cantidad=0.55	ritmo=0.7
+generador	estilo=18	color=0x1A2C4A	color2=0x6A8CB4	color3=0xA8C4DC	mascara=4	my=0.72	mh=0.25	msuave=0.3	mw=1
+particulas	estilo=0	cantidad=0.5	fondo=0.4	opacidad=0.9

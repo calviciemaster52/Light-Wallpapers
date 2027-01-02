@@ -1,0 +1,5 @@
+# Retro,Juegos
+base	estilo=6
+generador	estilo=5	color=0x120800	color2=0xE88A10	color3=0xFFF0C8	cantidad=0.45	fuerza=0.6	ritmo=0.6
+reloj	estilo=0	letra=5	escala=1.8	color=0xFFC860	color2=0xFF9A20
+ajuste	fx=resplandor:1:1:0.4:0.25	fx=tubo:1:0.35:0.35:1.2

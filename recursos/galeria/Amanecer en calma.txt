@@ -1,0 +1,5 @@
+# Naturaleza,Relajante
+base	estilo=6
+generador	estilo=9	color=0x6A5A9A	color2=0xF09A8A	color3=0xFFE8B8	cantidad=0.5	fuerza=0.6	ritmo=0.5
+efecto	estilo=1	fuerza=0.25	color=0xFFD8C8	ritmo=0.4
+ajuste	fx=cine:1:0.35

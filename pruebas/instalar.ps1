@@ -1,0 +1,36 @@
+﻿# Lo primero que toca cualquier usuario: instalar, actualizar encima de la versión publicada y desinstalar. Con nombres de prueba, así que
+# nunca toca una instalación de verdad. Se lanza en la nube después de probar.ps1.
+param([string]$Exe = "dist\LightWallpapers.exe")
+$ErrorActionPreference = 'Stop'; $env:FONDO_PRUEBA = '1'; $env:FONDO_INSTALAR = '1'; $env:FONDO_IDIOMA = 'es'
+$fallos = [System.Collections.Generic.List[string]]::new()
+function Comprobar([string]$que, [bool]$bien, $dato = '') { Write-Host ("{0}  {1} {2}" -f $(if ($bien) { 'bien ' } else { 'FALLO' }), $que, $dato); if (!$bien) { $fallos.Add("$que $dato"); Write-Host "::error::$que $dato" } }
+function Correr([string]$que, [string[]]$con) { $p = Start-Process $que $con -PassThru; $null = $p.Handle; if (!$p.WaitForExit(60000)) { $p.Kill(); return 'sin respuesta' }; $p.ExitCode }
+$dir = "$env:LOCALAPPDATA\Programs\Light Wallpapers Prueba"; $puesto = "$dir\LightWallpapers.exe"; $datos = "$env:LOCALAPPDATA\Light Wallpapers Prueba"; $ficha = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LightWallpapersPrueba'
+$menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Light Wallpapers Prueba.lnk"; $mesa = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Light Wallpapers Prueba.lnk'; $clic = 'HKCU:\Software\Classes\SystemFileAssociations\video\shell\LightWallpapersPrueba'
+function Version { (Get-ItemProperty $ficha -ErrorAction Ignore).DisplayVersion }
+$caja = Join-Path $PSScriptRoot 'sitio_instalar'; Remove-Item $caja, $dir, $datos -Recurse -Force -ErrorAction Ignore; New-Item "$caja\viejo", "$caja\nuevo" -ItemType Directory | Out-Null; Copy-Item $Exe "$caja\nuevo\LightWallpapers.exe"
+$nueva = [regex]::Match((Get-Content "$PSScriptRoot\..\src\common.h" -Raw), 'APP_VERSION\s+L"([\d.]+)"').Groups[1].Value
+
+# 1. La versión que la gente tiene ahora mismo
+try { Invoke-WebRequest 'https://github.com/calviciemaster52/Light-Wallpapers/releases/latest/download/LightWallpapers.exe' -OutFile "$caja\viejo\LightWallpapers.exe" } catch { Write-Host "::warning::No se pudo bajar la versión publicada: $_"; Copy-Item $Exe "$caja\viejo\LightWallpapers.exe" }
+$c = Correr "$caja\viejo\LightWallpapers.exe" '--instalar'; $antes = Version; Comprobar 'instalar' (($c -eq 0) -and (Test-Path $puesto) -and $antes) "($c, versión $antes)"
+Comprobar 'acceso directo en el menú y en el escritorio' ((Test-Path $menu) -and (Test-Path $mesa)); Comprobar 'clic derecho del Explorador' (Test-Path $clic)
+$tarea = { @(Get-ScheduledTask -ErrorAction Ignore | Where-Object { $_.Actions.Execute -eq $puesto }).Count }; $lista = { [bool]((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction Ignore).PSObject.Properties | Where-Object { "$($_.Value)" -like "*$puesto*" }) }; Write-Host "Arranque: tarea $(& $tarea), lista $(& $lista)"
+
+# 2. Un fondo y un nombre, que tienen que seguir ahí
+Add-Type -AssemblyName System.Drawing; $b = [Drawing.Bitmap]::new(800, 450); $g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::SteelBlue); $g.FillEllipse([Drawing.Brushes]::Gold, 200, 100, 200, 200); $g.Dispose(); $b.Save("$caja\mi foto.png"); $b.Dispose()
+$c = Correr $puesto @('--importar', "`"$caja\mi foto.png`""); $mio = Get-ChildItem "$datos\fondos" -Filter 'mi foto*' -ErrorAction Ignore | Select-Object -First 1; Comprobar 'añadir un fondo ya instalado' (($c -eq 0) -and $mio) "($c)"
+$null = Correr $puesto @('--poner', '"mi foto"'); $vigila = Start-Process $puesto '--silencio' -PassThru; $null = $vigila.Handle; Start-Sleep 4
+
+# 3. La nueva, encima y con la otra en marcha
+$c = Correr "$caja\nuevo\LightWallpapers.exe" '--instalar'; $igual = (Get-FileHash $puesto).Hash -eq (Get-FileHash $Exe).Hash; Comprobar 'actualizar encima' (($c -eq 0) -and $igual -and ((Version) -eq $nueva)) "($c, de $antes a $(Version))"
+Comprobar 'la anterior se ha cerrado' ($vigila.WaitForExit(10000)); if (!$vigila.HasExited) { $vigila.Kill() }
+$ini = Get-Content "$datos\config.ini" -Encoding unicode -ErrorAction Ignore; Comprobar 'conserva el fondo y los ajustes' ((Test-Path $mio.FullName) -and ($ini -match '^actual=imagen:mi foto')); Comprobar 'no deja la versión apartada' (!(Test-Path "$dir\LightWallpapers.anterior.exe"))
+$p = Start-Process $puesto '--silencio' -PassThru; $null = $p.Handle; Start-Sleep 4; Comprobar 'la nueva arranca' (!$p.HasExited)
+
+# 4. Fuera, sin dejar rastro del programa; los fondos del usuario se quedan
+$c = Correr $puesto @('--desinstalar', 'callado'); Comprobar 'desinstalar' (($c -eq 0) -and !(Test-Path $puesto) -and !(Test-Path $ficha)) "($c)"; Comprobar 'cierra lo que estaba en marcha' ($p.WaitForExit(10000)); if (!$p.HasExited) { $p.Kill() }
+Comprobar 'quita accesos, clic derecho y arranque' (!(Test-Path $menu) -and !(Test-Path $mesa) -and !(Test-Path $clic) -and !(& $tarea) -and !(& $lista)); Comprobar 'quita su carpeta' (!(Test-Path $dir)); Comprobar 'los fondos del usuario siguen' (Test-Path $mio.FullName)
+if (Test-Path "$datos\registro.txt") { Write-Host '--- registro'; Get-Content "$datos\registro.txt" -Encoding utf8 | Select-Object -Last 25 }
+Remove-Item $caja, $datos -Recurse -Force -ErrorAction Ignore
+if ($fallos.Count) { Write-Host "`n$($fallos.Count) fallos:`n$($fallos -join "`n")"; exit 1 }; Write-Host "`nInstalar, actualizar y desinstalar: todo bien."

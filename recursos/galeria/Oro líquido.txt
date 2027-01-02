@@ -1,0 +1,4 @@
+# Abstracto,Minimalista
+base	estilo=6
+generador	estilo=21	color=0x070605	color2=0x1C140A	color3=0xE0A848	cantidad=0.25	fuerza=0.5	ritmo=0.35
+ajuste	fx=grano:1:0.15:0.05:0	fx=vineta:1:0.5:0.8:0.7

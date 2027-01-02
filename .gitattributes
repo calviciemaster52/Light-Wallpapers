@@ -1,0 +1,9 @@
+* text=auto
+*.cmd text eol=crlf
+*.jpg binary
+*.png binary
+*.ico binary
+*.ps1 text eol=crlf
+*.mesh binary
+# Se baja suelto desde GitHub: se guarda ya con los retornos de Windows, que sin ellos no funciona
+recursos/crear-clave.cmd -text

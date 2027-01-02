@@ -1,0 +1,6 @@
+# Música,Abstracto
+base	estilo=6
+generador	estilo=0	color=0x031416	color2=0x0E7A7A	color3=0x3AD0A0	fuerza=0.55	ritmo=0.7	musica=0.7
+barras	estilo=2	escala=1.8	y=0.5	color=0xB8FFF0
+emisor	zona=4	y=0.5	w=0.42	cantidad=0.35	escala=0.5	color=0xB0FFE8	color2=0x2AC0B0	abanico=1	luz=1	musica=1
+reloj	estilo=0	letra=1	escala=1.2	y=0.5

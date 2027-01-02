@@ -1,0 +1,19 @@
+name: Algo no funciona / Something is broken
+description: Cuéntanos qué ha pasado. You can write in English too.
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: ¿Qué ha pasado y qué esperabas? / What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Versión de Windows, gráfica y número de pantallas / Windows version, graphics card, number of screens
+      placeholder: Windows 11, gráfica integrada Intel, 2 pantallas
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Contenido de registro.txt, si existe / Contents of registro.txt, if any
+      description: Lo más fácil es «Acerca de» → «Avisar de un fallo», que copia todo esto; pégalo aquí. / Easiest is "About" → "Report a problem", which copies all of this; paste it here. Está junto al programa o en %LOCALAPPDATA%\Light Wallpapers. Puede incluir nombres de carpetas tuyas; bórralos antes de pegarlo. / It may include your folder names; remove them first.

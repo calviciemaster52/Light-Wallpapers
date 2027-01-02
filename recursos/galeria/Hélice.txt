@@ -1,0 +1,4 @@
+# Ciencia ficción,Abstracto
+base	estilo=0	giro=90	color=0x0A1A2A	color2=0x0E3A3E
+generador	estilo=20	color=0x000000	color2=0x2A8A8A	color3=0x8AF0D8	mezcla=2	opacidad=0.35	ritmo=0.4
+objeto	estilo=4	escala=2.1	cantidad=0.6	borde=0.16	giro=28	color=0xB0FFE8	color2=0x2A9CC8	rueda=0.35	fondo=0.5	fx=resplandor:1:0.8:0.5:0.25:0:0:0x6AF0D0

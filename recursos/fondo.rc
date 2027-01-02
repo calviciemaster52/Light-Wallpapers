@@ -1,0 +1,24 @@
+#include <winres.h>
+1 ICON "fondo.ico"
+1 RT_MANIFEST "fondo.manifest"
+MINI_ONDAS  RCDATA "mini_ondas.jpg"
+MINI_COSMOS RCDATA "mini_cosmos.jpg"
+MINI_AURORA RCDATA "mini_aurora.jpg"
+MINI_ESFERA RCDATA "mini_esfera.jpg"
+MINI_LLUVIA RCDATA "mini_lluvia.jpg"
+PROPIO RCDATA "..\\shaders\\propio.hlsl"
+#ifdef PRIVADO
+#include "privado.rc"
+#endif
+1 VERSIONINFO
+FILEVERSION 7,2,0,0
+PRODUCTVERSION 7,2,0,0
+BEGIN
+  BLOCK "StringFileInfo" BEGIN BLOCK "0C0A04B0" BEGIN
+    VALUE "FileDescription", "Light Wallpapers"
+    VALUE "ProductName", "Light Wallpapers"
+    VALUE "FileVersion", "7.2"
+    VALUE "ProductVersion", "7.2"
+  END END
+  BLOCK "VarFileInfo" BEGIN VALUE "Translation", 0x0C0A, 1200 END
+END

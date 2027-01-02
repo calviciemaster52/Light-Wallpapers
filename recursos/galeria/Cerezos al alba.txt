@@ -1,0 +1,6 @@
+# Naturaleza,Relajante
+base	estilo=6
+generador	estilo=18	color=0x6A4A8A	color2=0xD0709A	color3=0xFFD0C0	cantidad=0.6	fuerza=0.5
+efecto	estilo=1	fuerza=0.3	color=0xFFE0E4	ritmo=0.5
+particulas	estilo=4	cantidad=0.45	color=0xFFD0DE	color2=0xF08AAC	fondo=0.5
+particulas	estilo=4	cantidad=0.15	escala=2.2	color=0xFFE4EC	color2=0xF0A0BC	fondo=1

@@ -1,0 +1,4 @@
+# Abstracto,Ciencia ficción
+base	estilo=6
+generador	estilo=12	color=0x0E0A06	color2=0xE07A1C	color3=0xFFD890	cantidad=0.3	fuerza=0.7	ritmo=0.5	musica=0.5	fondo=0.3
+ajuste	fx=resplandor:1:0.7:0.5:0.45	fx=foco:1:0.3:0.55:0.35

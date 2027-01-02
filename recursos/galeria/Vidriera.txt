@@ -1,0 +1,5 @@
+# Abstracto,Dibujo
+base	estilo=6
+generador	estilo=11	color=0x2A1A6A	color2=0xD0407A	color3=0xFFD060	cantidad=0.3	fuerza=0.7	ritmo=0.35
+efecto	estilo=2	x=0.2	y=-0.05	fuerza=0.6	color=0xFFE8C0	ritmo=0.5
+ajuste	fx=vineta:1:0.6:0.75:0.7
