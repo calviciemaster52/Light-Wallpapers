@@ -22,8 +22,8 @@ int APIENTRY wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
 
     if (m == L"--reproductor") return RunPlayer(hi, (HWND)(ULONG_PTR)_wcstoui64(p1.c_str(), nullptr, 10));
     if (m == L"--instalar") {      // sin preguntar nada: para quien instala desde la consola
-        bool on = FindWindowW(HOST_CLASS, nullptr) != nullptr; if (!Install(true, true, true)) return 1; if (!on) return 0;
-        auto exe = InstallDir() + L"LightWallpapers.exe", cmd = L"\"" + exe + L"\" --silencio"; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, InstallDir().c_str(), &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); } return 0;      // se ha cerrado para relevarlo: sin esto el fondo se quedaría parado hasta reiniciar
+        bool on = FindWindowW(HOST_CLASS, nullptr) != nullptr; if (!Install(true, true, true)) return 1; if (!on && p1 != L"abrir") return 0;
+        auto exe = InstallDir() + L"LightWallpapers.exe", cmd = L"\"" + exe + (p1 == L"abrir" ? L"\" --actualizado" : L"\" --silencio"); STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, InstallDir().c_str(), &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); } return 0;      // se ha cerrado para relevarlo: sin esto el fondo se quedaría parado hasta reiniciar
     }
     if (m == L"--instalado")   return RunInstalled(p1);
     if (m == L"--clic-derecho") { SetContextMenu(p1 != L"no"); return 0; }
@@ -35,6 +35,7 @@ int APIENTRY wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
     if (m == L"--medir")       return RunBench(p1, std::clamp(_wtoi(p2.c_str()) > 15 ? _wtoi(p2.c_str()) : 1920, 16, 7680), std::clamp(_wtoi(p3.c_str()) > 15 ? _wtoi(p3.c_str()) : 1080, 16, 4320));
     if (m == L"--importar")    return RunImport(p1);
     if (m == L"--aparte")      return RunApart(p1, p2, p3, p4);
+    if (m == L"--limpia")      return RunClean(p1, p2);
     if (m == L"--optimizar")   return RunTune();
     if (m == L"--cotejar")     return RunCheck(p1);
     if (m == L"--aplicar")     return RunApply(!p1.empty());
@@ -55,7 +56,7 @@ int APIENTRY wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int) {
     if (m == L"--actualizado") {      // recién puesta la versión nueva: se releva a la anterior
         if (host) { DWORD pid = 0; GetWindowThreadProcessId(host, &pid); HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid); PostMessageW(host, WM_CLOSE, 0, 0); if (h) { WaitForSingleObject(h, 8000); CloseHandle(h); } host = nullptr; }
         for (int k = 0; k < 150; k++) { HWND w = OpenWindow_(PANEL_CLASS); if (!w) break; if (!(k % 50)) PostMessageW(w, WM_CLOSE, 0, 0); Sleep(20); }      // y a su ventana, que si no se quedaría ella
-        if (CfgGet(L"actual", L"").empty()) RememberOriginal(); NoteVersion(); if (HANDLE h = Launch(L"--silencio")) { WaitForInputIdle(h, 3000); CloseHandle(h); } return RunPanel(hi, L"");
+        if (CfgGet(L"actual", L"").empty()) RememberOriginal(); NoteVersion(); bool up = false; if (HANDLE h = Launch(L"--silencio")) { WaitForInputIdle(h, 3000); up = p1 != L"callado" || WaitForSingleObject(h, 4000) == WAIT_TIMEOUT; CloseHandle(h); } if (p1 == L"callado") return !up; return RunPanel(hi, L"");
     }
     // El Explorador arranca el programa en la carpeta del archivo: quedarse en ella impediría borrarla, o expulsar el USB, hasta apagar el PC.
     auto leave = [] { wchar_t d[MAX_PATH]; if (GetSystemDirectoryW(d, MAX_PATH)) SetCurrentDirectoryW(d); };

@@ -3,7 +3,7 @@
 // la ventana no se bloquea: se ve solo la explicación. «Siguiente» y Escape funcionan siempre.
 static struct { int on = -1, at = 0; bool hit = false, seen = false; D2D1_RECT_F src{}, hole{}; std::wstring was; size_t had = 0, undo = 0, acts = 0; } Gu;
 struct Step { const wchar_t *target, *targetEn, *es, *en; bool (*done)(); };      // sin «done»: se da por hecho al pulsar lo iluminado
-struct Guide { const wchar_t *icon, *es, *en, *more; std::vector<Step> steps; bool studio = false; };      // studio: las de Light Creator
+struct Guide { const wchar_t *icon, *es, *en, *more; std::vector<Step> steps; bool studio = false; bool easy = false; };      // studio: las de Light Creator
 static const std::vector<Guide>& Guides() {
     static const auto added = [] { return P.items.size() > Gu.had; }; static const auto another = [] { return P.current != Gu.was; }; static const auto edited = [] { return Z.undo.size() > Gu.undo; }; static const auto drawn = [] { return E.undo.size() > Gu.undo; }; static const auto more = [] { return !Sheet && E.c.layers.size() > Gu.had; };
     static const std::vector<Guide> g = {
@@ -18,7 +18,7 @@ static const std::vector<Guide>& Guides() {
             {nullptr, nullptr, L"¡Listo! Tu archivo original no se toca. Con clic derecho en un fondo verás todo lo que puedes hacer con él.", L"Done! Your original file is not touched. Right-click a wallpaper to see everything you can do with it.", nullptr}}},
         {L"\xE771", L"Cambia los colores de tu fondo", L"Change the colours of your wallpaper", L"personalizar efectos editar filtro customise effects edit", {
             {L"Personalizar", L"Customise", L"Pulsa «Personalizar». El fondo original nunca se toca.", L"Press \"Customise\". The original wallpaper is never touched.", [] { return P.page == PAGE_EFFECTS; }},
-            {L"Color", L"Colour", L"A la derecha hay cinco pestañas. Pulsa «Color».", L"There are five tabs on the right. Press \"Colour\".", [] { return Z.tab == 1; }},
+            {L"Color", L"Colour", L"A la derecha hay seis pestañas. Pulsa «Color».", L"There are six tabs on the right. Press \"Colour\".", [] { return Z.tab == 1; }},
             {nullptr, nullptr, L"Pulsa uno de los ambientes, o arrastra un deslizador. Lo ves al momento.", L"Press one of the moods, or drag a slider. You see it at once.", edited},
             {L"Encima", L"On top", L"Aquí se pone un reloj, nieve o texto sobre el fondo. Pulsa «Encima».", L"This puts a clock, snow or text over the wallpaper. Press \"On top\".", [] { return Z.tab == 3; }},
             {nullptr, nullptr, L"Todo se guarda solo. Si algo no te gusta, Ctrl+Z lo deshace.", L"Everything saves by itself. If you don't like something, Ctrl+Z undoes it.", nullptr}}},
@@ -40,6 +40,13 @@ static const std::vector<Guide>& Guides() {
             {L"Fondo", L"Wallpaper", L"Pulsa «Fondo».", L"Press \"Wallpaper\".", [] { return P.part == 0; }},
             {L"1 día", L"1 day", L"Elige cada cuánto cambia. Por ejemplo, «1 día».", L"Choose how often it changes. For example, \"1 day\".", [] { return CfgInt(L"rotar", 0) != 0; }},
             {nullptr, nullptr, L"Listo. Irá pasando por tus favoritos: la estrella de cada fondo lo añade.", L"Done. It goes through your favourites: the star on each wallpaper adds it.", nullptr}}},
+        {L"\xE945", L"Light Creator en un minuto", L"Light Creator in one minute", L"", {
+            {L"Fondo animado", L"Animated backdrop", L"Esto es el modo fácil: a la izquierda pones cosas y a la derecha las cambias. Pulsa «Fondo animado».", L"This is easy mode: add things on the left, change them on the right. Press \"Animated backdrop\".", [] { return EasyShelf >= 0; }},
+            {nullptr, nullptr, L"Elige el que más te guste. Se ve al momento en el centro.", L"Pick the one you like best. It shows in the middle at once.", more},
+            {L"Mejorar solo", L"Improve it", L"Este botón hace el trabajo fino por ti: luz, profundidad y que todo se lea bien. Púlsalo.", L"This button does the fine work for you: light, depth and readable text. Press it.", nullptr},
+            {L"Otras versiones", L"Other versions", L"¿Otros colores? Pulsa «Otras versiones» y elige entre nueve.", L"Other colours? Press \"Other versions\" and choose from nine.", [] { return bool(Sheet); }},
+            {nullptr, nullptr, L"Pulsa la que te guste, o cierra para quedarte con la tuya.", L"Press the one you like, or close to keep yours.", [] { return !Sheet; }},
+            {L"Usar de fondo", L"Use it", L"Cuando te guste, pulsa «Usar de fondo». Si algo sale mal, Ctrl+Z lo deshace. Y arriba, en «Completo», tienes todas las herramientas.", L"When you like it, press \"Use it\". If something goes wrong, Ctrl+Z undoes it. And \"Full\", at the top, has every tool.", nullptr}}, true, true},
         {L"\xE790", L"Tu primera creación", L"Your first creation", L"", {
             {L"Añadir", L"Add", L"Todo lo que puedes poner está aquí. Pulsa «Añadir».", L"Everything you can use is here. Press \"Add\".", [] { return E.left == 1; }},
             {nullptr, nullptr, L"Pulsa cualquier cosa de la lista de la izquierda: aparece en el lienzo.", L"Press anything on the left list: it appears on the canvas.", more},
@@ -73,7 +80,7 @@ static void StepIn(int n) {
 }
 static void StartGuide(int k) {
     if (k < 0 || k >= (int)Guides().size()) return;
-    EndEdit(true); P.menu.clear(); P.drawer = false; Gu = {}; Gu.on = k; Heeded = true; P.anim[L"guia0"] = P.anim[L"guia1"] = 0; P.anim[L"guia2"] = P.w; P.anim[L"guia3"] = P.h; StepIn(0);      // la luz empieza ocupando toda la ventana y se cierra sobre el botón
+    if (Guides()[k].studio && P.creator) { SetEasy(Guides()[k].easy); E.left = Guides()[k].easy; E.right = 0; EasyShelf = -1; } EndEdit(true); P.menu.clear(); P.drawer = false; Gu = {}; Gu.on = k; Heeded = true; P.anim[L"guia0"] = P.anim[L"guia1"] = 0; P.anim[L"guia2"] = P.w; P.anim[L"guia3"] = P.h; StepIn(0);      // la luz empieza ocupando toda la ventana y se cierra sobre el botón
 }
 static void Guided(const D2D1_RECT_F& r) { if (Gu.on >= 0 && Gu.seen && !std::memcmp(&r, &Gu.src, sizeof r)) Gu.hit = true; }      // se ha pulsado lo iluminado
 static bool Spot(std::wstring name, D2D1_RECT_F& out) {      // el botón que lleva ese texto; si hay varios, el de más arriba, o el de más abajo si empieza por «_»
@@ -84,6 +91,7 @@ static bool Spot(std::wstring name, D2D1_RECT_F& out) {      // el botón que ll
         for (auto& h : P.hits) { float a = (h.r.right - h.r.left) * (h.r.bottom - h.r.top); if (x >= h.r.left && x < h.r.right && y >= h.r.top && y < h.r.bottom && a < least && !(h.scrolls && (y < P.clipTop || y > P.clipBottom))) { least = a; best = &h; } }
         if (best) try_(best->r);
     }
+    if (!any) for (auto& h : P.hits) if (h.tip && name == h.tip) try_(h.r);      // los que solo llevan dibujo
     return any;
 }
 static void DrawGuide() {

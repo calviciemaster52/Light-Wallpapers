@@ -1,7 +1,8 @@
-// Cuerpos 3D: los que trae el programa, los de cuatro dimensiones y los modelos que se traen de fuera (OBJ, GLB y STL).
+// Cuerpos 3D: los que trae el programa, los de cuatro dimensiones y los modelos que se traen de fuera (GLB, glTF, VRM, FBX, OBJ, STL, 3MF, PLY, VOX, OFF y ZIP).
 // No depende de Windows, así que se prueba en cualquier sistema.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 struct Vert { float p[3]; int8_t n[4]; float u, v; uint32_t c; };      // n[3]: el material que traía un modelo (0 si ninguno): 1 + aspereza * 62, y 63 más si es metal; c: color propio (0xFFFFFF si no tiene) y, en el byte alto, 255 si lleva el segundo color de la capa
@@ -16,5 +17,5 @@ const Frame4& Solid4(int kind);
 // Las letras llegan ya partidas en triángulos y con sus contornos; aquí se les da grosor.
 Mesh Extrude(const std::vector<float>& tris, const std::vector<std::vector<float>>& rings, float thick);
 struct Model { Mesh mesh; std::vector<std::string> pictures; int grid = 1; std::wstring why, whyEn; };      // pictures: las texturas que traía dentro, en PNG o JPEG; con varias, los puntos ya cuentan con que se junten en una cuadrícula de grid × grid; why: por qué no se ha podido leer
-Model ReadModel(const std::string& bytes, const std::string& ext);      // ext: «obj», «glb», «gltf» o «stl»
+Model ReadModel(const std::string& bytes, const std::string& ext, const std::function<std::string(const std::string&)>& beside = {});      // ext: en minúsculas y sin punto; beside: da los archivos que acompañan al modelo (texturas, .bin, .mtl), por su nombre
 std::string PackMesh(const Mesh& m); bool ReadMesh(const std::string& d, Mesh& m); inline bool IsMesh(const std::string& d) { return d.compare(0, 8, "LWMESH1\n") == 0 || d.compare(0, 8, "LWMESH2\n") == 0; } inline bool IsAlive(const std::string& d) { return d.compare(0, 8, "LWMESH2\n") == 0; }      // como viaja dentro de una creación

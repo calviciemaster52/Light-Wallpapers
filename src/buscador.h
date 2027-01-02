@@ -35,7 +35,7 @@ static void OpenSeek(bool guides = false) {
     Bk.on = true; Bk.at = P.at; P.keys = false; P.hot = -1; P.anim[L"busca"] = 0; StartField(L"#accion"); SeekFind(); Repaint();
 }
 static void CloseSeek() { Bk.on = false; if (P.edit == L"#accion") P.edit.clear(); P.hot = -1; Repaint(); }
-static void GoPage(int page, int part = -1) { EndEdit(true); Keep_(); P.share.clear(); P.chosen.clear(); P.page = page; if (part >= 0) { P.part = part; P.anim[L"hojea"] = 0; } P.scroll = 0; P.anim[L"desplaza"] = 0; P.anim[L"pagina"] = 0; Repaint(); }
+static void GoPage(int page, int part = -1) { EndEdit(true); Keep_(); P.share.clear(); P.chosen.clear(); P.page = page; if (part >= 0) { P.part = part; P.anim[L"hojea"] = 0; } P.scroll = 0; P.anim[L"desplaza"] = 0; P.anim[L"pagina"] = 0; if (page == PAGE_EFFECTS) if (auto id = P.on.empty() ? P.current : P.on[std::clamp(P.target, 0, (int)P.on.size() - 1)]; !id.empty()) Customise(id); Repaint(); }      // «Personalizar» se abre siempre con el fondo que se está viendo
 
 // ---------- Números ----------
 static int SeekFps() { int n = Bk.q.number; return n <= 0 ? 0 : n <= 26 ? 24 : n <= 44 ? 30 : 60; }

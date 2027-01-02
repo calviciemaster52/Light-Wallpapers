@@ -5,7 +5,8 @@ static std::wstring PickFolder(const wchar_t* title) {
     Com<IFileOpenDialog> d; Com<IShellItem> s; LPWSTR w = nullptr; if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(d.put())))) return L""; d->SetTitle(title); d->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);      // sin lo último, la ventana se quedaría en esa carpeta y el USB no se dejaría expulsar
     if (FAILED(d->Show(P.wnd)) || FAILED(d->GetResult(s.put())) || FAILED(s->GetDisplayName(SIGDN_FILESYSPATH, &w))) return L""; std::wstring r = w; CoTaskMemFree(w); while (!r.empty() && r.back() == L'\\') r.pop_back(); return r;
 }
-struct Haul { std::vector<std::pair<std::wstring, std::wstring>> files; std::vector<std::wstring> dirs; std::wstring from, to; ULONGLONG all = 0, done = 0; int lost = 0, had = 0, other = 0; std::map<std::wstring, std::wstring> moved; bool full = false, settings = false, ok = false; Task* task = nullptr; };
+#include <set>
+struct Haul { std::vector<std::pair<std::wstring, std::wstring>> files, missed; std::vector<std::wstring> dirs; std::wstring from, to; ULONGLONG all = 0, done = 0; int lost = 0, had = 0, other = 0; std::map<std::wstring, std::wstring> moved; bool full = false, settings = false, ok = false, link = false; Task* task = nullptr; };
 // Los archivos de una biblioteca: sin lo que quedó a medias ni las imágenes fijas que el programa rehace solo.
 static std::wstring Stem(std::wstring s) { CharLowerBuffW(s.data(), (DWORD)s.size()); s = s.substr(0, s.find_last_of(L'.')); if (s.size() > 7 && !s.compare(s.size() - 7, 7, L".ligero")) s.resize(s.size() - 7); return s; }
 static void Shelve(Haul& h, const std::wstring& from, const std::wstring& to, bool known) {      // known: solo lo que el programa sabe abrir
@@ -20,10 +21,10 @@ static bool Settle(const std::wstring& a, const std::wstring& b) {      // pone 
 }
 // Cada archivo lleva otro nombre hasta que está entero: si se va la luz o se saca el USB, no queda uno a medias que parezca bueno. Falso si se ha cancelado, y entonces no deja nada de lo que había traído.
 static bool Carry(Haul& h, Task* t) {
-    h.task = t; ULARGE_INTEGER room{}; if (GetDiskFreeSpaceExW(h.to.c_str(), &room, nullptr, nullptr) && room.QuadPart < h.all + (64 << 20)) { h.full = true; return true; } for (auto& d : h.dirs) CreateDirectoryW(d.c_str(), nullptr);
+    h.task = t; ULARGE_INTEGER room{}; if (!h.link && GetDiskFreeSpaceExW(h.to.c_str(), &room, nullptr, nullptr) && room.QuadPart < h.all + (64 << 20)) { h.full = true; h.missed = h.files; return true; } for (auto& d : h.dirs) CreateDirectoryW(d.c_str(), nullptr);
     std::vector<std::wstring> made; for (auto& [a, b] : h.files) {
         if (Halt(t)) break; WIN32_FILE_ATTRIBUTE_DATA i{}; GetFileAttributesExW(a.c_str(), GetFileExInfoStandard, &i); auto half = b + L".parcial";
-        if (CopyFileExW(a.c_str(), half.c_str(), Hauled, &h, nullptr, 0) && Settle(half, b)) made.push_back(b); else { auto why = GetLastError(); DeleteFileW(half.c_str()); if (Halt(t)) break; h.lost++; Log(L"Copia: no se pudo con %s (%lu)", b.c_str(), why); }
+        if (((h.link && (i.nFileSizeHigh || i.nFileSizeLow > 8 << 20) && CreateHardLinkW(half.c_str(), a.c_str(), nullptr)) || CopyFileExW(a.c_str(), half.c_str(), Hauled, &h, nullptr, 0)) && Settle(half, b)) made.push_back(b); else { auto why = GetLastError(); DeleteFileW(half.c_str()); if (Halt(t)) break; h.lost++; h.missed.push_back({a, b}); Log(L"Copia: no se pudo con %s (%lu)", b.c_str(), why); }
         h.done += ULONGLONG(i.nFileSizeHigh) << 32 | i.nFileSizeLow;
     }
     if (!Halt(t)) return true; for (auto& f : made) DeleteFileW(f.c_str()); return false;
@@ -50,8 +51,13 @@ static void Meet(Haul& h, const std::wstring& to, const std::vector<std::pair<st
     auto ends = [&](const std::wstring& s, const wchar_t* e) { size_t n = wcslen(e); return s.size() > n && low(s.substr(s.size() - n)) == e; }; auto mains = [&](const std::vector<std::wstring>& all) { std::vector<std::wstring> r, jpg; for (auto& s : all) if (s[0] != L'_' && !ends(s, L".m4a")) (ends(s, L".jpg") ? jpg : r).push_back(s); return r.empty() ? jpg : r; };      // el .jpg de un vídeo es su miniatura, que puede salir distinta
     std::map<std::wstring, int> same; for (auto& [k, v] : marks) if (!v.rfind(L"video:", 0) && !_wcsicmp(CfgIn(L"huellas", k).c_str(), v.c_str())) same[low(v.substr(6))] = 1;      // los dos salieron del mismo archivo
     auto from = h.files.empty() ? L"" : h.files[0].first.substr(0, h.files[0].first.find_last_of(L'\\') + 1); std::map<std::wstring, int> drop;
+    auto weighs = [](const std::wstring& p) { WIN32_FILE_ATTRIBUTE_DATA i{}; return GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &i) ? ULONGLONG(i.nFileSizeHigh) << 32 | i.nFileSizeLow : 0; }; std::multimap<ULONGLONG, std::wstring> bulk; for (auto& [k, all] : here) for (auto& y : mains(all)) bulk.insert({weighs(to + y), y});
     for (auto& [k, all] : there) {
-        if (here.find(k) == here.end()) continue; auto a = mains(all); bool thin = false; auto twin = [&](const std::wstring& name) { for (auto& x : a) for (auto& y : mains(here[name])) { if (name == k) thin |= ends(x, L".ligero.mp4") || ends(y, L".ligero.mp4"); if (name + low(x.substr(k.size())) == low(y) && Twin(from + x, to + y, t)) return true; } return false; };
+        if (here.find(k) == here.end()) {      // puede que ya se trajera a mano y se llame de otra manera
+            auto a = mains(all); if (a.size() != 1) continue; auto r = bulk.equal_range(weighs(from + a[0])); auto tail = [&](const std::wstring& s) { return low(s.substr(s.find_last_of(L'.'))); };
+            for (auto i = r.first; i != r.second; ++i) if (i->first && tail(a[0]) == tail(i->second) && Twin(from + a[0], to + i->second, t)) { h.moved[k] = i->second.substr(0, Stem(i->second).size()); drop[k] = 1; break; } continue;
+        }
+        auto a = mains(all); bool thin = false; auto twin = [&](const std::wstring& name) { for (auto& x : a) for (auto& y : mains(here[name])) { if (name == k) thin |= ends(x, L".ligero.mp4") || ends(y, L".ligero.mp4"); if (name + low(x.substr(k.size())) == low(y) && Twin(from + x, to + y, t)) return true; } return false; };
         if (a.empty() || twin(k) || (thin && same.count(k))) { drop[k] = 1; continue; }      // optimizar un vídeo lo cambia, pero sigue siendo el mismo
         for (int n = 2;; n++) { auto tail = L" " + std::to_wstring(n); if (Halt(t)) return; if (here.count(k + tail) ? !twin(k + tail) : there.count(k + tail) != 0) continue; h.moved[k] = a[0].substr(0, k.size()) + tail; if (here.count(k + tail)) drop[k] = 1; else h.other++; break; }      // puede que ya viniera con ese nombre otra vez
     }
@@ -68,7 +74,7 @@ static void Backup() {
     auto j = new Task; j->name = Tr(L"Copia de seguridad", L"Backup"); j->work = [h, name, base](Task* t) {
         Scrap(base); bool on = Carry(*h, t); auto ini = base + L"\\config.ini"; if (!on || h->full || !Exists(ini) || !Exists(base + L"\\LightWallpapers.exe")) { Scrap(base); return; }
         WritePrivateProfileStringW(L"fondo", L"puesto", CfgGet(L"actual", L"").c_str(), ini.c_str()); for (auto& k : CfgKeys(L"fondo")) if (!k.rfind(L"original", 0) || !k.rfind(L"pantalla_", 0)) WritePrivateProfileStringW(L"fondo", k.c_str(), nullptr, ini.c_str());      // sin «actual», el otro PC apunta primero el fondo que tenía
-        for (auto k : {L"actual", L"inicio", L"salva", L"salva_antes", L"posicion", L"vistas", L"sin_instalar", L"mirado", L"nueva", L"avisada", L"luego", L"pausa"}) WritePrivateProfileStringW(L"fondo", k, nullptr, ini.c_str());      // lo que es de este PC no viaja
+        for (auto k : {L"actual", L"inicio", L"salva", L"salva_antes", L"posicion", L"vistas", L"sin_instalar", L"mirado", L"nueva", L"avisada", L"recien", L"fallida", L"luego", L"pausa"}) WritePrivateProfileStringW(L"fondo", k, nullptr, ini.c_str());      // lo que es de este PC no viaja
         h->from = name; for (int k = 2; Exists(h->from); k++) h->from = name + L" (" + std::to_wstring(k) + L")";      // otra del mismo día va al lado: la anterior no se toca
         h->ok = !Halt(t) && Settle(base, h->from); if (!h->ok) Scrap(base);
     };
@@ -81,6 +87,17 @@ static void Backup() {
 static std::vector<std::pair<std::wstring, std::wstring>> IniPart(const wchar_t* sec, const std::wstring& ini) {      // de la configuración de otra copia
     std::vector<wchar_t> b(1 << 20); std::vector<std::pair<std::wstring, std::wstring>> r; GetPrivateProfileSectionW(sec, b.data(), (DWORD)b.size(), ini.c_str()); for (auto p = b.data(); *p; p += wcslen(p) + 1) if (auto q = wcschr(p, L'='); q && q != p) r.push_back({std::wstring(p, q), q + 1}); return r;
 }
+static bool Have(const std::wstring& id) { return std::any_of(P.items.begin(), P.items.end(), [&](auto& i) { return !_wcsicmp(i.id.c_str(), id.c_str()); }); }
+// Nombres, favoritos, listas y lo demás que se apunta de cada fondo. Solo de los que están, y sin cambiar lo que aquí ya se hubiera apuntado, salvo que mande la otra copia. Con join, las listas del mismo nombre se suman. Con fresh, solo de los que acaban de llegar.
+static void Labels(const Haul& h, const std::wstring& ini, bool join = false, bool rules = false, const std::set<std::wstring>* fresh = nullptr) {
+    auto Have = [fresh](const std::wstring& id) { return ::Have(id) && (!fresh || fresh->count(id)); };
+    for (auto sec : {L"nombres", L"favoritos", L"color", L"vida", L"autores"}) for (auto& [was, v] : IniPart(sec, ini)) if (auto k = Renamed(h, was); Have(k) && (rules || CfgIn(sec, k).empty())) CfgPut(sec, k, v.c_str());
+    for (auto sec : {L"galeria", L"traidos", L"huellas"}) for (auto& [k, was] : IniPart(sec, ini)) if (auto v = Renamed(h, was); Have(v) && (rules || CfgIn(sec, k).empty())) CfgPut(sec, k, v.c_str());
+    for (auto& [k, v] : IniPart(L"listas", ini)) if (auto mine = CfgIn(L"listas", k); join || mine.empty()) { std::wstring all = mine; for (size_t i = 0; i < v.size();) { auto e = std::min(v.find(L'|', i), v.size()); if (auto id = Renamed(h, v.substr(i, e - i)); (!fresh || fresh->count(id)) && (L"|" + all).find(L"|" + id + L"|") == std::wstring::npos) all += id + L"|"; i = e + 1; } if (all != mine) CfgPut(L"listas", k, all.c_str()); }
+}
+// Los ajustes que son de la persona y valen en cualquier PC. Lo demás es de este: pantallas, carpetas, avisos ya vistos.
+static const wchar_t* const kMine[] = {L"fps", L"ahorro", L"bateria", L"juego", L"azar", L"atajos", L"musica", L"cede", L"raton", L"seguir", L"barras", L"fuerza", L"tono", L"tema", L"tema_a", L"tema_b", L"tinta", L"ambiente", L"esquinas", L"tamano", L"viveza", L"rejilla", L"orden", L"rotar", L"rotar_inicio", L"lista", L"horario", L"dia", L"noche", L"fondo_dia", L"fondo_noche", L"sonido", L"volumen", L"ausente", L"bucle", L"firma", L"avisar", L"al_dia", L"sincro", L"calidad", L"creador_facil"};
+static void Anew() { Refresh(); Tc.clear(); if (P.rt) Redye(); else Theme(); Tune(); Tell(WMA_RELOAD); }
 static void Recover() {
     auto d = PickFolder(Tr(L"Elige la carpeta de la copia", L"Choose the folder of the copy")); if (d.empty()) return; if (!Exists(d + L"\\config.ini") && d.size() > 7 && !_wcsicmp(d.c_str() + d.size() - 7, L"\\fondos")) d.resize(d.size() - 7); auto ini = d + L"\\config.ini";
     if (!Exists(ini) || !Exists(d + L"\\fondos")) { Say(Tr(L"Ahí no hay ninguna copia: busca la carpeta que tiene dentro «fondos» y «config.ini».", L"There is no copy there: look for the folder that has \"fondos\" and \"config.ini\" inside.")); return; } if (!_wcsicmp((d + L"\\").c_str(), DataDir().c_str())) { Say(Tr(L"Esa es la carpeta que ya estás usando.", L"That is the folder you are already using.")); return; }
@@ -88,15 +105,63 @@ static void Recover() {
     auto h = std::make_shared<Haul>(); h->settings = !a; h->from = d; h->to = DataDir(); auto lib = LibraryDir(); h->dirs = {lib.substr(0, lib.size() - 1)}; auto j = new Task; j->name = Tr(L"Recuperar la copia", L"Bringing back the copy"); j->work = [h, d, lib, ini](Task* t) { Shelve(*h, d + L"\\fondos\\", lib, true); Meet(*h, lib, IniPart(L"huellas", ini), t); Carry(*h, t); };
     j->done = [h, ini](Task*) {
         if (h->full) { Say(Tr(L"No cabe: hacen falta ", L"Not enough room: it needs ") + std::to_wstring((h->all >> 20) + 64) + L" MB."); return; }
-        Refresh(); auto in = [](const std::vector<Item>& all, const std::wstring& id) { return std::any_of(all.begin(), all.end(), [&](auto& i) { return !_wcsicmp(i.id.c_str(), id.c_str()); }); };      // solo los datos de los que están
-        for (auto sec : {L"nombres", L"favoritos", L"color", L"vida", L"autores"}) for (auto& [was, v] : IniPart(sec, ini)) if (auto k = Renamed(*h, was); in(P.items, k) && CfgIn(sec, k).empty()) CfgPut(sec, k, v.c_str());
-        for (auto sec : {L"galeria", L"traidos"}) for (auto& [k, was] : IniPart(sec, ini)) if (auto v = Renamed(*h, was); in(P.items, v) && CfgIn(sec, k).empty()) CfgPut(sec, k, v.c_str());
-        for (auto& [k, v] : IniPart(L"listas", ini)) if (CfgIn(L"listas", k).empty()) { std::wstring all; for (size_t i = 0; i < v.size();) { auto e = std::min(v.find(L'|', i), v.size()); all += Renamed(*h, v.substr(i, e - i)) + L"|"; i = e + 1; } CfgPut(L"listas", k, all.c_str()); }
-        std::wstring use; if (h->settings) { static const wchar_t* const ok[] = {L"fps", L"ahorro", L"bateria", L"juego", L"azar", L"atajos", L"musica", L"cede", L"raton", L"seguir", L"barras", L"fuerza", L"tono", L"tema", L"tema_a", L"tema_b", L"tinta", L"ambiente", L"esquinas", L"tamano", L"viveza", L"rejilla", L"orden", L"rotar", L"rotar_inicio", L"lista", L"horario", L"dia", L"noche", L"fondo_dia", L"fondo_noche", L"sonido", L"volumen", L"ausente", L"bucle", L"firma", L"avisar", L"sincro", L"calidad"};
-            for (auto& [k, was] : IniPart(L"fondo", ini)) { auto v = Renamed(*h, was); if (k == L"actual" || (k == L"puesto" && use.empty())) use = v; for (auto o : ok) if (!_wcsicmp(o, k.c_str()) && (wcsncmp(o, L"fondo_", 6) || !v.rfind(L"lista:", 0) || in(P.items, v))) CfgSet(o, v); } for (auto& [k, v] : IniPart(L"parar", ini)) CfgPut(L"parar", k, v.c_str()); CfgSet(L"turno", L""); }
-        Refresh(); Tc.clear(); if (P.rt) Redye(); else Theme(); Tune(); Tell(WMA_RELOAD); if (std::any_of(P.items.begin(), P.items.end(), [&](auto& i) { return i.id == use; })) Use(use); P.page = PAGE_HOME;
+        Refresh(); Labels(*h, ini);
+        std::wstring use; if (h->settings) { for (auto& [k, was] : IniPart(L"fondo", ini)) { auto v = Renamed(*h, was); if (k == L"actual" || (k == L"puesto" && use.empty())) use = v; for (auto o : kMine) if (!_wcsicmp(o, k.c_str()) && (wcsncmp(o, L"fondo_", 6) || !v.rfind(L"lista:", 0) || Have(v))) CfgSet(o, v); } for (auto& [k, v] : IniPart(L"parar", ini)) CfgPut(L"parar", k, v.c_str()); CfgSet(L"turno", L""); }
+        Anew(); if (std::any_of(P.items.begin(), P.items.end(), [&](auto& i) { return i.id == use; })) Use(use); P.page = PAGE_HOME;
         Say(h->lost ? Left_(*h) : Tr(L"Copia recuperada. Archivos nuevos: ", L"Copy brought back. New files: ") + std::to_wstring(h->files.size()) + (h->had ? Tr(L"; ya estaban: ", L"; already here: ") + std::to_wstring(h->had) : std::wstring()) + (h->other ? Tr(L"; con otro nombre, porque el suyo ya estaba cogido: ", L"; renamed, because the name was taken: ") + std::to_wstring(h->other) : std::wstring()) + L".");
     }; P.page = PAGE_HOME; Enqueue(j);
+}
+// ---------- Los fondos de otra copia en este mismo PC ----------
+// Quien tenía el programa en una carpeta cualquiera y lo instala se encontraría sin nada: lo suyo sigue al lado del .exe de antes. Si aquí no hay aún
+// ningún fondo, se trae solo; si ya hay, se ofrece. Se trae también sola la que se usaba hasta instalar
+// esta; si se apuntó cuál era, en ajustes y fondo puesto manda ella. Se copia: allí no se toca nada, y aquí no se pierde nada.
+static struct { std::atomic<int> state{0}; std::vector<std::wstring> dirs; } Elder;      // 0 sin mirar, 1 mirando, 2 lista
+static void SeekElder() { Elder.state = 1; CloseHandle(CreateThread(nullptr, 0, [](void*) -> DWORD { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); Elder.dirs = OldData(); CoUninitialize(); Elder.state = 2; return 0; }, nullptr, 0, nullptr)); }
+static bool Bare() { return std::none_of(P.items.begin(), P.items.end(), [](auto& i) { return i.id != L"original" && i.id.rfind(L"escena:", 0) != 0; }); }
+static void Bring(const std::wstring& d, std::function<void(int, int)> cloud = nullptr) {      // cloud: lo que se acaba de bajar de la cuenta; recibe cuántos archivos han entrado y cuántos no
+    auto ini = d + L"config.ini", lib = LibraryDir(); bool bare = Bare(), rules = !cloud && OldRules(d) == 2; DWORD flags = 0;
+    auto h = std::make_shared<Haul>(); h->from = d; h->to = DataDir(); h->dirs = {lib.substr(0, lib.size() - 1)}; h->link = !_wcsnicmp(d.c_str(), h->to.c_str(), 3) && GetVolumeInformationW(d.substr(0, 3).c_str(), nullptr, 0, nullptr, nullptr, &flags, nullptr, 0) && (flags & FILE_SUPPORTS_HARD_LINKS);      // en el mismo disco los vídeos no ocupan dos veces
+    auto j = new Task; j->name = Tr(L"Recuperando tus fondos", L"Bringing your wallpapers back"); j->work = [h, d, lib, ini](Task* t) { Shelve(*h, d + L"fondos\\", lib, true); Meet(*h, lib, IniPart(L"huellas", ini), t); Carry(*h, t); if (!Halt(t)) CopyFileW((d + L"recuperado.crea").c_str(), (DataDir() + L"recuperado.crea").c_str(), TRUE); };
+    j->done = [h, d, ini, bare, rules, cloud](Task*) {
+        CopyFileW((DataDir() + L"config.ini").c_str(), (DataDir() + L"config.antes.ini").c_str(), TRUE); Refresh(); Labels(*h, ini, true, rules); std::wstring use, gone;      // por si se quiere volver a lo que había aquí
+        static const wchar_t* const skip[] = {L"puesto", L"inicio", L"salva", L"salva_antes", L"posicion", L"vistas", L"sin_instalar", L"mirado", L"nueva", L"avisada", L"recien", L"fallida", L"luego", L"pausa", L"turno", L"preparado", L"tanda", L"rastro", L"atendidas", L"manda", L"volver", L"volver_pantallas"};      // lo que es de aquella copia y no del usuario
+        for (auto& [k, was] : IniPart(L"fondo", ini)) { auto v = Renamed(*h, was); if (!_wcsicmp(k.c_str(), L"actual")) { use = v; if (!v.rfind(L"escena:", 0) && !Have(v)) gone = v; continue; } if (!_wcsnicmp(k.c_str(), L"original", 8) || std::any_of(std::begin(skip), std::end(skip), [&](auto s) { return !_wcsicmp(s, k.c_str()); }) || (!rules && CfgGet(k.c_str(), L"\x1") != L"\x1") || (cloud && std::none_of(std::begin(kMine), std::end(kMine), [&](auto s) { return !_wcsicmp(s, k.c_str()); }))) continue;
+            auto at = v.find(L':'); auto kind = at == v.npos ? L"" : v.substr(0, at); if ((kind == L"video" || kind == L"imagen" || kind == L"creado" || kind == L"escena") && v.find(L'|') == v.npos && !Have(v)) continue; CfgSet(k.c_str(), v); }      // uno que aquí no existe dejaría esa pantalla vacía
+        for (auto sec : {L"parar", L"figuras", L"lector"}) for (auto& [k, v] : IniPart(sec, ini)) if (rules || CfgIn(sec, k).empty()) CfgPut(sec, k, v.c_str());
+        Anew(); if ((bare || rules) && use != L"original" && Have(use)) { if (Layout() == LAY_EACH) { CfgSet(L"actual", use); Sync(); if (HANDLE a = Switch()) CloseHandle(a); } else Use(use); }
+        if (cloud) { int left = (int)h->missed.size(); cloud(int(h->files.size()) - left, left); return; }
+        // Los ajustes se traen una sola vez: lo que se cambie aquí después ya no se pisa. Lo que no se haya podido copiar se apunta, y es lo único que se reintenta.
+        OldDone(d); int left = (int)h->missed.size(), at = (int)CfgKeys(L"faltan").size(); for (auto& [a, b] : h->missed) CfgPut(L"faltan", std::to_wstring(++at), (a + L"|" + b.substr(b.find_last_of(L'\\') + 1)).c_str()); Log(L"Recuperados los fondos de otra copia: %d, y %d ya estaban. Faltan %d", int(h->files.size()) - left, h->had, left);
+        if (left) { Say(h->full ? Tr(L"Tus ajustes ya están. Los fondos no caben: hacen falta ", L"Your settings are here. The wallpapers do not fit: they need ") + std::to_wstring((h->all >> 20) + 64) + Tr(L" MB. Siguen en ", L" MB. They are still in ") + d + Tr(L" y los traeré cuando haya sitio.", L" and I will bring them once there is room.") : Tr(L"Faltan por traer ", L"Still to bring: ") + std::to_wstring(left) + Tr(L" archivos de ", L" files from ") + d + Tr(L". Lo intento otra vez al abrir el programa.", L". I will try again the next time the program opens.")); return; }
+        if (!gone.empty()) { auto n = gone.substr(7); for (auto& [k, v] : IniPart(L"nombres", ini)) if (!_wcsicmp(k.c_str(), gone.c_str())) n = v; Log(L"El fondo puesto en la otra copia, %s, no está en esta versión", gone.c_str()); Say(Tr(L"He traído tus fondos y ajustes. El que tenías puesto, «", L"Your wallpapers and settings are here. The one you had on, \"") + n + Tr(L"», venía dentro de aquella copia y esta versión no lo lleva: allí sigue.", L"\", was built into that copy and is not in this version: it is still there.")); return; }
+        Say(Tr(L"He traído tus fondos y ajustes de la copia que usabas antes. Allí siguen igual.", L"Your wallpapers and settings from the copy you used before are here. That copy is unchanged."));
+    }; Enqueue(j, true);
+}
+static void Rejoin() { if (Elder.dirs.empty()) return; auto d = Elder.dirs.front(); Elder.dirs.erase(Elder.dirs.begin()); Bring(d); }
+// ---------- Para la copia en la cuenta ----------
+// Lo que se guarda en la nube: los ajustes de la persona, sin nada que diga cómo es este PC, y sus fondos propios. Los de la galería van solo apuntados, y los de otros programas no salen de aquí.
+struct KeepSet { std::wstring settings; std::vector<std::pair<std::wstring, ULONGLONG>> files; };      // el texto de un config.ini, y la ruta y el tamaño de cada archivo
+static KeepSet KeepPack() {
+    KeepSet r; auto ini = DataDir() + L"config.ini"; auto path = [](const std::wstring& s) { return s.find(L":\\") != s.npos || s.find(L":/") != s.npos || !s.rfind(L"\\\\", 0); }; std::set<std::wstring> foreign, aside; size_t at;
+    for (auto sec : {L"galeria", L"traidos"}) for (auto& [k, id] : IniPart(sec, ini)) { auto n = id.substr(id.find(L':') + 1); aside.insert(Whose(!id.rfind(L"imagen:", 0) ? n : n + L".x", at)); if (!wcscmp(sec, L"traidos")) foreign.insert(id); }
+    for (auto sec : {L"fondo", L"nombres", L"favoritos", L"color", L"vida", L"autores", L"galeria", L"huellas", L"listas", L"parar", L"figuras", L"lector"}) {
+        std::wstring t; bool main = !wcscmp(sec, L"fondo"); for (auto& [k, v] : IniPart(sec, ini)) { if (path(k) || path(v) || foreign.count(k) || foreign.count(v) || (main && _wcsicmp(k.c_str(), L"actual") && std::none_of(std::begin(kMine), std::end(kMine), [&](auto s) { return !_wcsicmp(s, k.c_str()); }))) continue; auto w = v; if (!wcscmp(sec, L"listas")) { w.clear(); for (size_t i = 0; i < v.size();) { auto e = std::min(v.find(L'|', i), v.size()); if (auto id = v.substr(i, e - i); !foreign.count(id)) w += id + L"|"; i = e + 1; } } t += k + L"=" + w + L"\r\n"; } if (!t.empty()) r.settings += L"[" + std::wstring(sec) + L"]\r\n" + t;
+    }
+    Haul h; auto lib = LibraryDir(); Shelve(h, lib, L"", true); for (auto& [a, b] : h.files) { if (aside.count(Whose(b, at))) continue; WIN32_FILE_ATTRIBUTE_DATA i{}; if (GetFileAttributesExW(a.c_str(), GetFileExInfoStandard, &i)) r.files.push_back({a, ULONGLONG(i.nFileSizeHigh) << 32 | i.nFileSizeLow}); } auto use = CfgGet(L"actual", L""); use = use.substr(use.find(L':') + 1); use = Whose(use + L".x", at); auto first = [&](auto& f) { size_t n; auto w = Whose(f.first.substr(lib.size()), n); return w == use || w == Stem(use); }; std::sort(r.files.begin(), r.files.end(), [](auto& a, auto& b) { return a.second < b.second; }); std::stable_partition(r.files.begin(), r.files.end(), first); return r;      // si no cabe todo: el que está puesto y, después, lo que menos ocupa
+}
+// Junta lo bajado con lo de aquí, sin borrar ni cambiar nada. dir acaba en «\\» y es como una copia: «config.ini» (en UTF-16) y «fondos\\» con los archivos ya descifrados y con su nombre. Quien llama la borra cuando se le avisa.
+static void KeepJoin(const std::wstring& dir, std::function<void(int added, int left)> done) { Bring(dir, std::move(done)); }
+// Los archivos que entonces no se dejaron copiar, y nada más: ni ajustes ni lo que se haya borrado desde entonces.
+static void Owed() {
+    auto h = std::make_shared<Haul>(); auto lib = LibraryDir(); auto keys = std::make_shared<std::vector<std::wstring>>(); auto weigh = [](const std::wstring& p) { WIN32_FILE_ATTRIBUTE_DATA i{}; return GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &i) ? ULONGLONG(i.nFileSizeHigh) << 32 | i.nFileSizeLow : 0; }; h->to = DataDir(); h->dirs = {lib.substr(0, lib.size() - 1)};
+    for (auto& key : CfgKeys(L"faltan")) { auto v = CfgIn(L"faltan", key), from = v.substr(0, v.find(L'|')); auto name = v.substr(std::min(v.size(), from.size() + 1)); auto at = from.rfind(L"\\fondos\\"); if (at == from.npos || name.empty() || name.find_first_of(L"\\/:") != name.npos) { CfgPut(L"faltan", key, nullptr); continue; } auto d = from.substr(0, at + 1); if (GetFileAttributesW(d.substr(0, 3).c_str()) == INVALID_FILE_ATTRIBUTES) continue; /* en un USB que ahora no está */ if (!Exists(from) || Exists(lib + name)) { CfgPut(L"faltan", key, nullptr); continue; } if (h->from.empty()) h->from = d; if (h->from == d) { h->files.push_back({from, lib + name}); h->all += weigh(from); keys->push_back(key); } }
+    if (h->files.empty()) return; auto was = std::make_shared<std::set<std::wstring>>(); for (auto& i : P.items) was->insert(i.id);
+    for (auto& [a, b] : h->files) if (auto x = Stem(a.substr(a.find_last_of(L'\\') + 1)), n = b.substr(b.find_last_of(L'\\') + 1); Stem(n) != x) h->moved[x] = n.substr(0, Stem(n).size());
+    auto j = new Task; j->name = Tr(L"Trayendo lo que faltaba", L"Bringing what was missing"); j->work = [h](Task* t) { Carry(*h, t); };
+    j->done = [h, was, keys](Task*) {
+        std::set<std::wstring> left, fresh; for (auto& [a, b] : h->missed) left.insert(b); for (size_t k = 0; k < h->files.size(); k++) if (!left.count(h->files[k].second)) CfgPut(L"faltan", (*keys)[k], nullptr); if (left.size() == h->files.size()) return;
+        Refresh(); for (auto& i : P.items) if (!was->count(i.id)) fresh.insert(i.id); Labels(*h, h->from + L"config.ini", true, false, &fresh); Anew(); Log(L"Traído lo que faltaba de otra copia: %d. Faltan %d", int(h->files.size() - left.size()), int(left.size())); Say(Tr(L"Ya están aquí los fondos que faltaban.", L"The wallpapers that were missing are here now."));
+    }; Enqueue(j, true);
 }
 // Lo que hace falta para entender un fallo. La carpeta del usuario se tapa.
 static std::wstring Diagnosis() {

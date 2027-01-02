@@ -113,6 +113,13 @@ jobs:
         shell: pwsh
         run: ./pruebas/escritorio.ps1
 
+      # Solo en el taller, que es donde está el servidor: lo que exporta la app y la copia en la nube, contra el servidor de verdad.
+      - name: La app con el servidor
+        if: "!cancelled() && steps.programa.outcome == 'success' && hashFiles('servidor/package-lock.json') != ''"
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./pruebas/nube/windows.ps1
+
       # Con «[capturas]» en el mensaje del cambio, las fotos van también al registro, para quien no pueda bajar el artefacto.
       - name: Capturas en el registro
         if: always() && contains(github.event.head_commit.message, '[capturas]')

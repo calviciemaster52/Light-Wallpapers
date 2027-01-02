@@ -197,7 +197,7 @@ float4 main(A en) : SV_Target {
 #elif NUM == 84      // Interferencias
     float4 c = L(uv); float k = floor(t * P.y * 24) % 97; float n = h2(floor(uv * S.xy / (2 * px)) + k * 3.1), b = smoothstep(.4, 1, Noise(float2(uv.y * 5 - t * P.y, k * .2))); c.rgb = lerp(c.rgb, n.xxx * c.a, saturate(P.x * (.35 + b))); return c;
 #elif NUM == 85      // Difuminar los bordes
-    float4 c = L(uv); float2 v = abs((uv - X.xy) / X.zw); float d = lerp(max(v.x, v.y), length(v) * .95, P.y); return c * smoothstep(1, 1 - P.x - .002, d);
+    float4 c = L(uv); float2 v = abs((uv - X.xy) / X.zw); float d = lerp(max(v.x, v.y), length(v) * lerp(.95, 1, P.z), P.y); return c * smoothstep(1, 1 - P.x - .002, d);
 #elif NUM == 86      // Disolver
     float4 c = L(uv); float n = Fbm(uv * float2(asp, 1) * (40 - P.y * 34)) * .85 + h2(floor(uv * S.xy / (3 * px))) * .15, d = n - P.x * 1.08 + .04; float k = smoothstep(0, .03, d), e = smoothstep(.12 * P.z + .001, 0, d) * k * step(.001, P.x); return c * k + float4(K.rgb * e * c.a * 1.6, 0);
 #elif NUM == 87      // Aparecer barriendo
@@ -214,7 +214,35 @@ float4 main(A en) : SV_Target {
     return L(uv) * saturate(P.x + lerp(Y.x, Y.z, P.y) * 1.3);
 #elif NUM == 93      // Niebla que aparta el ratón
     float4 b = L(uv); float k = t * P.w * .2, n = 0, a = .5; float2 q = uv * float2(asp, 1), v = q - Z.xy * float2(asp, 1); v += .12 * P.y * sin(v.yx * 9 / P.y + float2(k * 5, 2 - k * 4)); float h = exp(-dot(v, v) / (P.y * P.y) * 2.5) * Z.z; q = (q - v * h * .7) * (11 - P.z * 9) * float2(.6, 1.2) + float2(k, 0); [unroll] for (int i = 0; i < 4; i++) { n += a * sin(q.x + 1.5 * sin(q.y * .9 + k * .6 * i + i)); q = float2(q.x * 1.2 - q.y * 1.5, q.x * 1.5 + q.y * 1.2) + 2.3; a *= .55; } n = smoothstep(-.55, .75, n + (uv.y - .45) * P2.x * 1.6) * (1 - h) * (1 + h * 1.5); b.rgb = lerp(b.rgb, K.rgb * b.a * (.82 + .18 * n), saturate(n * P.x * 1.25)); return b;
-#elif NUM == 94      // Hecho por ti
+#elif NUM == 94      // Dejar solo un color
+    float4 c = L(uv); float3 r = U(c); float l = Lum(r); float3 a = r - l, b = K.rgb - Lum(K.rgb); float k = dot(a, b) / max(length(a) * length(b), 1e-4); k = smoothstep(1 - P.x - P.y * .5 - .001, 1 - P.x + P.y * .5 + .001, k) * smoothstep(.03, .1, length(a)); return Pm(lerp(r, l.xxx, P.z * (1 - k)), c.a);
+#elif NUM == 95      // Degradado de color
+    float4 c = L(uv); float3 r = U(c); float k = dot((uv - X.xy) / X.zw, Dir(P.y)) * .5 + .5; if (P.w > 0) k = abs(frac(k * .5 + t * P.w * .1) * 2 - 1); float3 g = lerp(K.rgb, saturate(Hue(K.rgb, P.z * .0174533)), saturate(k)); return Pm(lerp(r, g * lerp(Lum(r), 1, P2.x), P.x), c.a);
+#elif NUM == 96      // Luz de ventana
+    float4 c = L(uv); float2 q = Rot((uv - .5) * float2(asp, 1), -P.z * .0174533); q.x += sin(t * .25) * .06 * P2.x; float s = .04 + P.w * .3; float k = smoothstep(.42, .42 - s, abs(frac(q.y * floor(P.y)) - .5)) * smoothstep(.5, .5 - s * .4, abs(q.x)) * smoothstep(.42, .42 - s * .4, abs(q.y)) * smoothstep(.012, .012 + s * .12, abs(q.x)); c.rgb = c.rgb * lerp(1, .42, P.x) * (1 + K.rgb * k * P.x * 3.2) + K.rgb * k * P.x * .07 * c.a; return c;
+#elif NUM == 97      // Luz que recorre el borde
+    float4 b = L(uv); float w = (1 + P.y * 22) * px, e = 0; [loop] for (int i = 0; i < 24; i++) { float a = i * .5236, r = i < 12 ? w : w * .45; e += L(uv + float2(cos(a), sin(a)) * r * S.zw).a; } e = saturate(e / 9) * (1 - b.a); float2 h = X.zw * S.xy, q = abs((uv - X.xy) * S.xy) - h; e = max(e, b.a * smoothstep(-w, 0, max(q.x, q.y))); float2 v = (uv - X.xy) / X.zw; float k = frac(atan2(v.y, v.x) / 6.28318 - t * P.z * .12); k = saturate((k - 1 + P.w) / P.w); k *= k; return float4(b.rgb + K.rgb * e * k * P.x, max(b.a, saturate(e * k * P.x)));
+#elif NUM == 98      // Tela que ondea
+    float2 v = (uv - X.xy) / X.zw * .5 + .5; float h = saturate(v.x), k = v.x * (16 - P.z * 12) - t * P.y * 3 + v.y * 1.4; float2 q = uv + float2(cos(k) * .012, sin(k) * .08) * h * P.x * X.zw * 2; float4 c = Lz(q); c.rgb *= 1 + cos(k) * h * .5 * P.w; return c;
+#elif NUM == 99      // Curvar en arco
+    float2 v = (uv - X.xy) / X.zw; v.y = v.y * (1 + abs(P.x) * .7) + P.x * .7 * (.5 - v.x * v.x); return Lz(X.xy + v * X.zw);
+#elif NUM == 100      // Hecho de letras
+    float s = (8 + P.x * 34) * px; float2 g = uv * S.xy / s, id = floor(g); float4 c = L((id + .5) * s * S.zw); float l = Lum(U(c)); int n = l < .06 ? 0 : l < .15 ? 4096 : l < .25 ? 65600 : l < .36 ? 332772 : l < .48 ? 15255086 : l < .6 ? 23385164 : l < .72 ? 15252014 : l < .85 ? 13199452 : 11512810; float2 p = floor((frac(g) * 2 - 1) * float2(-4, 4) + 2.5); float k = 0; if (p.x >= 0 && p.x <= 4 && p.y >= 0 && p.y <= 4) k = float((n >> int(p.x + 5 * p.y)) & 1); float3 r = lerp(K.rgb * (.35 + .65 * l), U(c) * 1.25 + .05, P.y); return Pm(r * max(k, P.z), c.a);
+#elif NUM == 101      // Bloques de construcción
+    float s = (14 + P.x * 70) * px; float2 g = uv * S.xy / s, f = frac(g) - .5; float4 c = L((floor(g) + .5) * s * S.zw); float d = length(f), e = 2.2 / s, r = dot(f / max(d, 1e-3), float2(-.7, -.7)) * smoothstep(.07 + e, .02, abs(d - .31)); float2 w = smoothstep(.5 - .05 - e, .5, abs(f)) * sign(f); r -= (w.x + w.y) * .5; r += smoothstep(.31, .31 - e, d) * .12 - .30 * smoothstep(.10, 0, length(f - .09) - .31) * step(.33, d); c.rgb = max(c.rgb * (1 + r * P.y) + max(r, 0) * P.y * .10 * c.a, 0); return c;
+#elif NUM == 102      // Papel arrugado
+    float2 p = uv * float2(asp, 1) * (12 - P.y * 9); float3 h = 0; [loop] for (int k = 0; k < 3; k++) { float2 o = p + (k == 1 ? float2(.03, 0) : k == 2 ? float2(0, .03) : 0); float2 q = o + float2(Noise(o * .9), Noise(o * .9 + 8)) * 1.6; float v = abs(Noise(q) - .5) + .5 * abs(Noise(q * 2.1 + 3) - .5) + .25 * abs(Noise(q * 4.3 + 9) - .5); if (k == 0) h.x = v; else if (k == 1) h.y = v; else h.z = v; } float l = dot(h.yz - h.x, float2(-.7, -.7)) * 9; float4 c = L(uv + (h.yz - h.x) * .05 * P.x); c.rgb *= 1 + clamp(l, -.7, .7) * P.x + (h2(floor(uv * S.xy / px)) - .5) * P.z * .25; return c;
+#elif NUM == 103      // Fugas de luz
+    float4 c = L(uv); float s = step(.5, uv.x), e = pow(saturate(abs(uv.x - .5) * 2), 4.2 - P.y * 3.4), n = Fbm(float2(uv.y * 1.5 + t * P.z * .07, t * P.z * .11 + s * 7.3)), k = saturate(smoothstep(.32, .78, n) * e * P.x * 1.7); float3 g = lerp(K.rgb, saturate(Hue(K.rgb, -.75)), Noise(float2(uv.y * 2.3 - t * P.z * .05, s * 5 + 2))); c.rgb += g * k * max(c.a - c.rgb * .6, 0); return c;
+#elif NUM == 104      // Película antigua
+    float f = floor(t * 14); float4 c = L(uv + (float2(h1(f), h1(f + 3)) - .5) * .006 * P.x); float3 r = U(c); float l = Lum(r); r = lerp(r, float3(l * 1.1 + .05, l * .93 + .03, l * .72), P2.x) * (1 - P.w * .35 * h1(f + 11)); [loop] for (int i = 0; i < 3; i++) { float s = floor(t * 2.3 + i * .37), x = h1(s * 3.1 + i * 7.7) + .002 * sin(uv.y * 9 + f); r = lerp(r, h1(s + i * 5.1) > .4 ? .9 : .05, step(h1(s * 1.7 + i * 2.3), P.y) * smoothstep(1.7, .2, abs(uv.x - x) * S.x / px) * .5); } float2 q = uv * float2(asp, 1) * 9, id = floor(q); float h = h2(id + f * 1.37); float2 o = float2(h2(id + f), h2(id + f + 5)) * .7 + .15; r = lerp(r, h > .985 ? .95 : .04, step(1 - P.z * .12, h) * smoothstep(.06, .03, length(frac(q) - o) * (.6 + .9 * Noise(q * 7)))); return Pm(r, c.a);
+#elif NUM == 105      // Escarcha en los bordes
+    float2 v = (uv - X.xy) / X.zw, p = uv * float2(asp, 1) * (16 - P.y * 11); float n = Fbm(p), r = abs(Noise(p * 2.3 + n * 4) - .5) * 2, w = abs(Noise(p * 5.1 - n * 5) - .5) * 2; float d = max(abs(v.x), abs(v.y)) * .6 + length(v) * .4, k = smoothstep(1.28 - P.x * 1.05, 1.5 - P.x * .75, d + (n - .5) * .7) * P.z; float4 c = L(uv + (float2(r, w) - .5) * .035 * k); float i = (.35 + .4 * (1 - r) * (1 - r) + .4 * pow(1 - w, 4)) * k; c.rgb = lerp(c.rgb, K.rgb * c.a, saturate(i)); return c;
+#elif NUM == 106      // Marco y esquinas redondas
+    float2 h = X.zw * S.xy; float m = min(h.x, h.y), r = P.x * m, w = P.y * m * .4, g = P.z * m * .4; float2 q = abs((uv - X.xy) * S.xy) - h + r; float d = length(max(q, 0)) + min(max(q.x, q.y), 0) - r; float i = saturate(.5 - d); float4 b = L(uv) * i; float k = w > .01 ? saturate(w * .5 - abs(d + g + w * .5) + .5) * i : 0; return lerp(b, float4(K.rgb, 1), k);
+#elif NUM == 107      // Desvanecer hacia un lado
+    float4 c = L(uv); float k = dot((uv - X.xy) / X.zw, Dir(P.y)) * .5 + .5, e = 1 - P.x; return c * (1 - smoothstep(e - P.z * .5 - .001, e + P.z * .5 + .001, k));
+#elif NUM == 108      // Hecho por ti
     return L(uv);
 #endif
 }

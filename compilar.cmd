@@ -22,10 +22,10 @@ fxc /nologo /T ps_4_0 /O3 /D IMAGEN /Qstrip_debug /Qstrip_reflect /Vn g_imagen_p
 fxc /nologo /T ps_4_0 /O3 /D IMAGEN /D ESCALAR /Qstrip_debug /Qstrip_reflect /Vn g_imagen_escalar_ps /Fh build\gen\imagen_escalar_ps.h shaders\video_ps.hlsl >nul || exit /b 1
 fxc /nologo /T ps_4_0 /O3 /D IMAGEN /D REDUCIR /Qstrip_debug /Qstrip_reflect /Vn g_imagen_reducir_ps /Fh build\gen\imagen_reducir_ps.h shaders\video_ps.hlsl >nul || exit /b 1
 fxc /nologo /T ps_4_0 /O3 /D FRANJAS /Qstrip_debug /Qstrip_reflect /Vn g_franjas_ps /Fh build\gen\franjas_ps.h shaders\difuso_ps.hlsl >nul || exit /b 1
-rem @efectos filtro ps_4_0 filtro_ps 95
-for /l %%n in (0,1,94) do fxc /nologo /T ps_4_0 /O3 /D NUM=%%n /Qstrip_debug /Qstrip_reflect /Vn g_filtro%%n /Fh build\gen\filtro%%n.h shaders\filtro_ps.hlsl >nul || exit /b 1
-rem @efectos generador ps_4_0 generador_ps 34
-for /l %%n in (0,1,33) do fxc /nologo /T ps_4_0 /O3 /D NUM=%%n /Qstrip_debug /Qstrip_reflect /Vn g_generador%%n /Fh build\gen\generador%%n.h shaders\generador_ps.hlsl >nul || exit /b 1
+rem @efectos filtro ps_4_0 filtro_ps 109
+for /l %%n in (0,1,108) do fxc /nologo /T ps_4_0 /O3 /D NUM=%%n /Qstrip_debug /Qstrip_reflect /Vn g_filtro%%n /Fh build\gen\filtro%%n.h shaders\filtro_ps.hlsl >nul || exit /b 1
+rem @efectos generador ps_4_0 generador_ps 39
+for /l %%n in (0,1,38) do fxc /nologo /T ps_4_0 /O3 /D NUM=%%n /Qstrip_debug /Qstrip_reflect /Vn g_generador%%n /Fh build\gen\generador%%n.h shaders\generador_ps.hlsl >nul || exit /b 1
 rem Escenas propias que no van en el repositorio: una carpeta con privado.h, privado.rc y sombreadores.cmd.
 if defined PRIVADO call "%PRIVADO%\sombreadores.cmd" || exit /b 1
 :programa

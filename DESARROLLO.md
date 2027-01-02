@@ -15,7 +15,7 @@ Fondos animados para Windows 10 y 11 (vídeo y 3D) con el mínimo consumo posibl
 - `dist\LightWallpapers.exe`: el programa, con las escenas y miniaturas dentro.
 - Datos: si hay un `config.ini` junto al programa, `config.ini`, `fondos` y `registro.txt` (errores) van ahí. Si no, en `%LOCALAPPDATA%\Light Wallpapers`.
 - `fondos`: un vídeo añadido es un enlace al original en el mismo disco (no ocupa más) o una copia si viene de otro. Si conviene optimizarlo, se crea `<nombre>.ligero.mp4` en segundo plano y el enlace se borra; tu archivo no se toca.
-- `src` y `shaders`: código. `player.cpp` dibuja, `audio.cpp` escucha la música y hace sonar los vídeos, `red.cpp` es lo único que usa internet (`comunidad.cpp`, que habla con el servidor de cuentas, pasa por él), `instalar.cpp` instala y desinstala, `host.cpp` decide cuándo parar y `panel.cpp` es la ventana, `personal.h` su página «Personalizar», `galeria.h` su página «Galería» (con `cuenta.h`, las pantallas de la cuenta, y `resenas.h`, las de reseñas, denuncias, «Mis fondos» y la revisión), `creador.h` Light Creator, `mandos.h` lo que comparten y `plantillas.h` las ideas. `temas.h` son los colores (todo se pinta con `C()` pensando en oscuro y en claro se da la vuelta solo; lo que no debe cambiar, con `Raw()`), `aire.h` el decorado y `aspecto.h` la página que los elige. `creacion.cpp` es el formato de los fondos creados y `video.h` el lector de vídeo. `compilar.cmd` crea el programa (`compilar.cmd rapido` omite los shaders).
+- `src` y `shaders`: código. `player.cpp` dibuja, `audio.cpp` escucha la música y hace sonar los vídeos, `red.cpp` es lo único que usa internet (`comunidad.cpp`, que habla con el servidor de cuentas, pasa por él), `instalar.cpp` instala y desinstala, `host.cpp` decide cuándo parar y `panel.cpp` es la ventana, `personal.h` su página «Personalizar», `galeria.h` su página «Galería» (con `cuenta.h`, las pantallas de la cuenta, y `resenas.h`, las de reseñas, denuncias, «Mis fondos» y la revisión), `creador.h` Light Creator (con `facil.h`, el modo fácil y su asistente, y `varias.h`, mover y alinear varias capas a la vez), `mandos.h` lo que comparten y `plantillas.h` las ideas. `temas.h` son los colores (todo se pinta con `C()` pensando en oscuro y en claro se da la vuelta solo; lo que no debe cambiar, con `Raw()`), `aire.h` el decorado y `aspecto.h` la página que los elige. `creacion.cpp` es el formato de los fondos creados y `video.h` el lector de vídeo. `compilar.cmd` crea el programa (`compilar.cmd rapido` omite los shaders).
 - `recursos\efectos.py`: el catálogo de efectos. Genera `filtro_ps.hlsl`, `efectos.cpp` y `efectos_gen.h`; para añadir o cambiar uno se edita ahí y se ejecuta.
 - Instalar: el propio programa (`instalar.cpp`). Recién descargado ofrece copiarse a `%LOCALAPPDATA%\Programs\Light Wallpapers`, con su ficha en Ajustes > Aplicaciones, sin administrador. `--instalar` lo hace sin preguntar y `--desinstalar callado` lo quita. Con un `config.ini` al lado se considera portátil y no lo ofrece. Si algo falla a medias, vuelve a dejarlo como estaba.
 - Clic derecho en el Explorador: `SetContextMenu`, solo para el usuario. Un comando en el menú clásico y una entrada en «Abrir con», que en Windows 11 sale en el primer menú; no cambia el programa predeterminado. También con `--clic-derecho si` o `no`.
@@ -53,7 +53,7 @@ Fondos animados para Windows 10 y 11 (vídeo y 3D) con el mínimo consumo posibl
 - `pruebas/lenguaje.sh` prueba en Linux lo que no necesita Windows. Las acciones de GitHub van fijadas por su huella: para subir de versión se cambia la huella y el comentario.
 - Publicar una versión: subir el número en `common.h` y en `recursos\fondo.rc` y añadir `novedades\v<versión>.md`. Al llegar a `main` del repositorio público se compila y se prueba; cuando el dueño lo aprueba, se firma y se publica sola. El programa pregunta a la propia publicación (`LookNew`, en `red.cpp`), así que no hay que avisar en otro sitio.
 - Desde la 7.3, cada versión lleva también certificado de origen: `gh attestation verify LightWallpapers.exe --repo calviciemaster52/Light-Wallpapers`.
-- Añadir un generador: su caso en `shaders\generador_ps.hlsl`, su nombre en `kKinds` (`creacion.cpp`) y `NG` en `recursos\efectos.py`, que se ejecuta después.
+- Añadir un generador: su caso en `shaders\generador_ps.hlsl`, su nombre en `kKinds` (`creacion.cpp`) y `NG` en `recursos\efectos.py`, que se ejecuta después. El 34 es «Hecho por ti» y los nuevos van detrás: el número se guarda en los fondos, así que no se cambia nunca. Por eso `NG` es el último número y no la cantidad.
 
 ## Firma de las versiones
 
@@ -116,14 +116,14 @@ El lenguaje es propio, pequeño y bilingüe. Está en tres piezas que no depende
 
 ## Mundos 3D
 
-`malla.cpp` tiene las figuras y lee modelos; `mundo.h`, las cuentas de cámara, luz y sombras; `escena3d.h` y `World3D` (en `player.cpp`), el dibujo; `tresd.h`, el editor.
+`malla.cpp` tiene las figuras y lee glTF, OBJ y STL; `modelos.cpp`, los demás formatos y los .zip; `mundo.h`, las cuentas de cámara, luz y sombras; `escena3d.h` y `World3D` (en `player.cpp`), el dibujo; `tresd.h`, el editor.
 
 - Una capa «mundo» dibuja todas las figuras que tiene encima, hasta el mundo siguiente. Sin mundo debajo, se usa uno transparente.
 - **Medidas:** 1 es el alto de la pantalla, y la pantalla queda en z = 0. Por eso una figura sin tocar cae justo donde dicen sus mandos, y los comportamientos y las animaciones de siempre le sirven.
 - **Orden:** sombras, cielo, reflejo, suelo, figuras y cristales. Se dibuja aparte, con suavizado 4× (2× en 4K), y se pone en su sitio de una vez.
 - **El reflejo** es la misma escena dada la vuelta bajo un suelo que deja ver parte de lo que hay debajo.
 - **Las repeticiones** se colocan en la gráfica: mil copias son una sola orden. Con más de 40 se usa una versión más ligera, y hay un tope de 5 millones de triángulos.
-- **Un modelo** viaja dentro de la creación en un formato propio de puntos y triángulos, comprobado al abrirlo.
+- **Un modelo** viaja dentro de la creación en un formato propio de puntos y triángulos, comprobado al abrirlo. El archivo original se lee en el proceso aparte (`--aparte`), sin permisos, porque viene de internet: si está dañado, cae ese proceso y no la aplicación. `pruebas/malla` lo ataca con archivos rotos.
 
 ## Música
 
@@ -147,7 +147,7 @@ Tiene dos partes. Los fondos de la casa viven en otro repositorio, `Light-Wallpa
 - `indice.tsv`: una línea por fondo con 16 columnas separadas por tabuladores (identificador, tipo —`video`, `imagen` o `creado`—, título, autor, hasta tres categorías separadas por comas, licencia, ancho, alto, segundos, bytes, SHA-256, bytes y SHA-256 de la miniatura, fecha, y bytes y SHA-256 del sonido). La línea `#version<tab>6.1` avisa de versiones nuevas del programa.
 - `miniaturas/<identificador>.jpg`, y los archivos en la publicación `fondos`.
 
-Los fondos propios de la galería tienen su descripción en `recursos\galeria`, uno por archivo: la primera línea lleva las categorías y el resto es lo mismo que guarda un `.crea`. La prueba los dibuja todos.
+Los fondos propios de la galería tienen su descripción en `recursos\galeria`, uno por archivo: la primera línea lleva las categorías y el resto es lo mismo que guarda un `.crea`. La prueba los dibuja todos. Los de la 7.4 en adelante se hacen en `Light-Wallpapers-Galeria-dev`, carpeta `taller`: `fondos.txt` es la lista, `hacer.py` saca los `.crea`, las miniaturas y el índice, y todo el dibujo es propio.
 
 El programa no acepta direcciones del índice: construye las rutas a partir del identificador, solo por https y solo de GitHub, y rechaza lo que no coincida en tamaño y huella. Retirar uno de la casa exige permiso de escritura en ese repositorio y usa la sesión de GitHub CLI (`gh`); el programa no ve ninguna clave. Nada se sube tal cual: el vídeo se vuelve a comprimir, la imagen se vuelve a guardar y las imágenes de una creación se rehacen una a una, así que lo escondido dentro no pasa. Al subir y al bajar, `Looks` mira además los primeros bytes: un archivo que no sea por dentro lo que dice ser se descarta. El lector de creaciones solo admite PNG y JPEG dentro, y pone tope a las capas, al texto y a la memoria. Las descargas de cada fondo de la casa son las que cuenta GitHub.
 
@@ -156,6 +156,7 @@ Las cuentas, lo que sube la gente, los votos, las reseñas y las denuncias van p
 - `comunidad.cpp` es la conexión. La contraseña nunca sale del PC: se estira aquí con PBKDF2 y se rechaza un servidor que pida menos de 600.000 vueltas. La sesión se guarda en `cuenta.dat`, cifrada por Windows para ese usuario, y no entra en las copias. Con ese servidor no se sigue ninguna redirección, para que la clave de la sesión no acabe en otro sitio.
 - `json.h` lee las respuestas con topes y `qr.h` dibuja el código de los dos pasos, los dos sin nada de fuera.
 - Los códigos que solo se enseñan una vez viven en `G` y se borran con ceros en `Rinse`; `SecretClip` los copia sin que queden en el historial del portapapeles ni viajen a otros equipos.
+- `guardado.h` es el guardado en la nube visto desde la ventana: la tarjeta de «Mi perfil», encenderlo, abrirlo en otro PC, traer y guardar solo cuando algo cambia, como mucho una vez cada cinco minutos. Nunca borra nada del PC. Los fondos de la galería no ocupan sitio en la nube: se apuntan y `Regain` los descarga otra vez, hasta 60 por vez. Si aquí faltan muchos de los guardados (`nube_menos`), se para y pregunta. Si el servidor no tiene nube (`nube_sin`), la tarjeta no sale.
 - Si el servidor no contesta, `Sh.up` vale 2: se dice en una frase y quedan los fondos de la casa.
 - Pruebas: `pruebas\cuentas` recorre todo lo que hace la conexión, `pruebas\json` el lector y `pruebas\qr` el dibujo. La primera necesita el servidor en marcha en el mismo PC (`node pruebas/local.mjs` dentro de `servidor`), recién arrancado, y `FONDO_SERVIDOR` con su dirección.
 

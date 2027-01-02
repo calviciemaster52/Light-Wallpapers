@@ -1,5 +1,5 @@
 // Prueba los cuerpos 3D y la lectura de modelos, con archivos buenos y miles de archivos rotos:
-// g++ -std=c++20 -O1 -fsanitize=address,undefined -Isrc pruebas/malla/prueba.cpp src/malla.cpp -o /tmp/malla && /tmp/malla
+// g++ -std=c++20 -O1 -fsanitize=address,undefined -Isrc pruebas/malla/prueba.cpp src/malla.cpp src/modelos.cpp -o /tmp/malla && /tmp/malla
 #include "malla.h"
 #include <array>
 #include <cmath>

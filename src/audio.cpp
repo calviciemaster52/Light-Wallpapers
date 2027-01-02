@@ -1,6 +1,7 @@
 // Sonido del reproductor: escuchar lo que suena en el PC para mover el fondo, y hacer sonar el propio vídeo.
 // Escuchar no usa el micrófono: Windows entrega una copia de lo que ya va a los altavoces. No se guarda ni sale de aquí.
 #include "common.h"
+#include "filtros.h"
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <audiopolicy.h>
@@ -121,15 +122,18 @@ struct Crowd {
 
 // La pista ya descodificada, a trozos. Una corta se queda entera en memoria (unos 190 KB por segundo) y se suelta el descodificador: repetirla
 // es copiar memoria. De una larga solo se guardan el principio, para empalmar el bucle, y lo que está a punto de sonar.
+// Un fondo no puede dar un susto: lo que pasa del volumen de una canción normal en internet se baja. Lo flojo no se sube nunca.
+static float Tame(const Loud& l) { double db = std::min({0., -14 - l.Whole(), -9 - l.Most()}); return db > -.2 ? 1.f : float(std::pow(10, db / 20)); }
+
 struct Tape {
     static const int B = 16384, KEEP = 45, RING = 10; struct Piece { size_t at = ~size_t(0); std::vector<short> d; };
     Com<IMFSourceReader> rd; UINT rate = 48000; size_t from = 0, next = 0, total = 0; bool fresh = true, ended = false, whole = false, media = false; double secs = 0; std::vector<Piece> all; std::vector<short> nothing = std::vector<short>(B * 2);
-    void Close() { rd.reset(); if (std::exchange(media, false)) MFShutdown(); all.clear(); all.shrink_to_fit(); total = next = from = hush = rest = 0; fresh = true; ended = whole = false; secs = 0; }
+    void Close() { rd.reset(); if (std::exchange(media, false)) MFShutdown(); all.clear(); all.shrink_to_fit(); total = next = from = hush = rest = 0; fresh = true; ended = whole = false; secs = 0; loud = {}; soft = goal = 1; }
     bool Open(const std::wstring& file, UINT r) {
         Close(); rate = r; apart = file.size() > 4 && !_wcsicmp(file.c_str() + file.size() - 4, L".m4a"); media = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE)); const DWORD A = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM; Com<IMFMediaType> t; MFCreateMediaType(t.put()); t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio); t->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM); t->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2); t->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, rate); t->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
         if (FAILED(MFCreateSourceReaderFromURL(file.c_str(), nullptr, rd.put())) || FAILED(rd->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE)) || FAILED(rd->SetStreamSelection(A, TRUE)) || FAILED(rd->SetCurrentMediaType(A, nullptr, t))) { Close(); return false; }      // un vídeo sin sonido
         PROPVARIANT v; PropVariantInit(&v); if (SUCCEEDED(rd->GetPresentationAttribute((DWORD)MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &v))) secs = v.uhVal.QuadPart / 1e7; whole = secs > 0 && secs <= KEEP; if (!whole) all.resize(RING + 1);
-        if (whole) { while (!ended && Read()) {} rd.reset(); if (std::exchange(media, false)) MFShutdown(); if (!total) return false; auto faint = [&](size_t i) { auto q = Block(i / B) + i % B * 2; return std::abs(q[0]) < 40 && std::abs(q[1]) < 40; }; for (rest = 0; rest < rate / 16 && rest + 1 < total && faint(total - 1 - rest);) rest++; } auto d = Block(0); hush = 0; while (hush < rate / 16 && std::abs(d[hush * 2]) < 40 && std::abs(d[hush * 2 + 1]) < 40) hush++; return true;
+        if (whole) { while (!ended && Read()) {} rd.reset(); if (std::exchange(media, false)) MFShutdown(); if (!total) return false; auto faint = [&](size_t i) { auto q = Block(i / B) + i % B * 2; return std::abs(q[0]) < 40 && std::abs(q[1]) < 40; }; for (rest = 0; rest < rate / 16 && rest + 1 < total && faint(total - 1 - rest);) rest++; for (size_t i = 0; i < total; i += B) loud.Feed(Block(i / B), std::min(size_t(B), total - i)); soft = goal = Tame(loud); loud = {}; if (goal < 1 && Tracing()) Log(L"sonido: pista muy alta, se baja a %.2f", goal); } auto d = Block(0); hush = 0; while (hush < rate / 16 && std::abs(d[hush * 2]) < 40 && std::abs(d[hush * 2 + 1]) < 40) hush++; return true;
     }
     Piece& Slot(size_t b) { if (whole) { if (b >= all.size()) all.resize(b + 1); return all[b]; } return all[b ? 1 + b % RING : 0]; }      // el primero siempre a mano
     bool Read() {      // lo siguiente que dé el descodificador, en su sitio según su marca de tiempo
@@ -146,7 +150,13 @@ struct Tape {
         if (fresh || lo < from || lo + size_t(rate) * 3 < next || lo > next + size_t(rate) * 3) { PROPVARIANT v; PropVariantInit(&v); v.vt = VT_I8; v.hVal.QuadPart = LONGLONG(std::max(0., double(lo) / rate - .2) * 1e7); rd->SetCurrentPosition(GUID_NULL, v); fresh = true; ended = false; }
         for (int k = 0; k < 400 && !ok() && !ended; k++) if (!Read()) break; if (!b && ok()) head = true; return c.at == b ? c.d.data() : nothing.data();
     }
-    bool head = false, apart = false; size_t hush = 0, rest = 0;      // silencio con el que empieza y acaba: el códec AAC siempre añade unas milésimas, y en el bucle sonarían a microcorte
+    void Calm(short* o, size_t n) {      // una pista corta se mide entera al abrirla y lleva siempre la misma rebaja; de una larga se miran los tres últimos segundos
+        for (size_t i = 0; i < n;) {
+            size_t m = n - i; if (!whole) { m = std::min(m, size_t(4800 - loud.n)); loud.Feed(o + i * 2, m); if (!loud.n) { if (loud.part.size() > 30) loud.part.erase(loud.part.begin()); goal = Tame(loud); } }
+            const float up = 1 + .173f / rate, down = 1 / (.003f * rate); for (size_t e = i + m; i < e; i++) { if (soft == goal) { if (goal == 1) { i = e; break; } } else if (soft > goal) { soft += (goal - soft) * down; if (soft < goal * 1.001f) soft = goal; } else soft = std::min(goal, soft * up); for (int c = 0; c < 2; c++) o[i * 2 + c] = short(o[i * 2 + c] * soft); }      // baja en unas milésimas y vuelve a decibelio y medio por segundo, sin que se note
+        }
+    }
+    Loud loud; float soft = 1, goal = 1; bool head = false, apart = false; size_t hush = 0, rest = 0;      // silencio con el que empieza y acaba: el códec AAC siempre añade unas milésimas, y en el bucle sonarían a microcorte
 };
 
 static DWORD WINAPI Voice(void*) {
@@ -175,7 +185,7 @@ static DWORD WINAPI Voice(void*) {
             g += m; k += m; if (k >= P) { k = 0; if (g > 1) { auto h = tape.Block(lead / Tape::B) + lead % Tape::B * 2; for (int c = 0; c < 2; c++) jump[c] = 2.f * span[(g - 1) * 2 + c] - span[(g - 2) * 2 + c] - h[c]; } }
         }
         if (step == 1 && f < 1e-4) memcpy(o, &span[2], n * 4); else for (UINT32 i = 0; i < n; i++) { double z = f + i * step; size_t k = size_t(z); float t = float(z - double(k)); auto p = &span[k * 2]; for (int c = 0; c < 2; c++) { float a = p[c], b = p[c + 2], e = p[c + 4], g = p[c + 6], v = b + .5f * t * (e - a + t * (2 * a - 5 * b + 4 * e - g + t * (3 * (b - e) + g - a))); o[i * 2 + c] = short(std::clamp(v, -32768.f, 32767.f)); } }
-        if (used == 8) { std::copy(parts + 1, parts + 8, parts); used = 7; } parts[used++] = {wrote, pos, s.speed * (1 + bend) / R}; pos += n * s.speed * (1 + bend) / R; wrote += n; return SUCCEEDED(out->ReleaseBuffer(n, 0));
+        tape.Calm(o, n); if (used == 8) { std::copy(parts + 1, parts + 8, parts); used = 7; } parts[used++] = {wrote, pos, s.speed * (1 + bend) / R}; pos += n * s.speed * (1 + bend) / R; wrote += n; return SUCCEEDED(out->ReleaseBuffer(n, 0));
     };
     auto now = [&](double& p) {      // qué instante del vídeo se está oyendo. Con el PC ahogado, Windows contesta con una posición antigua: no vale
         UINT64 a = 0, q = 0; if (FAILED(clock->GetPosition(&a, &q)) || !a) return false; double late = ticks() - q / 1e7; if (late > .12 || late < -.05) return false; double frame = double(a) * R / hz + std::max(late, 0.) * R; for (int i = used; i--;) if (frame >= double(parts[i].frame) || !i) { p = parts[i].pos + (frame - double(parts[i].frame)) * parts[i].step; return true; } return false;

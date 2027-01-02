@@ -19,8 +19,9 @@ static struct {
     std::vector<Monitor> mons; LONG animated = 0, seen = 0, sent = 0; bool onBattery = false, stopOnBattery = true, stopOnGame = true;
     bool visible = true, manual = false, locked = false, displayOff = false, failed = false;
     bool saver = false, starting = false; bool sleeping = false;
-    int failures = 0, stalls = 0, burst = 0; ULONGLONG started = 0, startMs = 0, eventAt = 0, shellAt = 0; UINT taskbarMsg = 0;
-    HANDLE panel = nullptr; ULONGLONG asked = 0; bool calm = false; ULONGLONG born = GetTickCount64(); bool thrift = false; int card = 0; std::vector<std::wstring> rules, quiets; bool rule = false, hush = false, away = false; UINT awayAfter = 0; HWND ruleWnd = nullptr;      // rules: programas que paran el fondo; quiets: los que solo lo callan; away: nadie toca el PC desde hace rato
+    int failures = 0, stalls = 0, burst = 0; ULONGLONG falls[2]{}, started = 0, startMs = 0, eventAt = 0, shellAt = 0; UINT taskbarMsg = 0;
+    HANDLE panel = nullptr; ULONGLONG asked = 0; bool calm = false, news = false;      // news: el aviso que se ve es el de la versión nueva
+    ULONGLONG born = GetTickCount64(); bool thrift = false; int card = 0; std::vector<std::wstring> rules, quiets; bool rule = false, hush = false, away = false; UINT awayAfter = 0; HWND ruleWnd = nullptr;      // rules: programas que paran el fondo; quiets: los que solo lo callan; away: nadie toca el PC desde hace rato
 } H;
 
 // ---------- ¿Se ve el escritorio? ----------
@@ -214,7 +215,7 @@ static void Lighten() { for (auto& m : H.mons) if (auto id = WallpaperFor(m); id
 static void Reload() {
     H.mons = Monitors(); H.animated = 0; for (size_t i = 0; i < H.mons.size(); i++) if (NeedsPlayer(WallpaperFor(H.mons[i])) && !OptionsOf(H.mons[i]).still) H.animated |= 1 << i;
     H.saver = CfgInt(L"ahorro", 0) != 0; H.stopOnBattery = CfgInt(L"bateria", 1) == 1; H.stopOnGame = CfgInt(L"juego", 1) != 0; Battery(); PlanNext(); H.rules.clear(); H.quiets.clear(); for (auto& k : CfgKeys(L"parar")) (CfgIn(L"parar", k) == L"2" ? H.quiets : H.rules).push_back(k); H.awayAfter = UINT(std::clamp(CfgInt(L"ausente", 0), 0, 600)) * 60000; if (!H.awayAfter) { H.away = false; KillTimer(H.wnd, T_AWAY); } H.ruleWnd = nullptr; Keys(); PlanDay();
-    H.failed = false; H.failures = H.stalls = 0;
+    H.failed = false; H.failures = H.stalls = 0; H.falls[0] = H.falls[1] = 0;
     if (int card = CfgInt(L"grafica", 0); std::exchange(H.card, card) != card) { StopPlayer(); H.visible = false; }      // otra gráfica: hay que empezar de nuevo
     // Con el reproductor ya abierto se le pide que cambie él mismo: la gráfica está lista y el cambio es inmediato.
     if (DWORD_PTR done = 0; H.player && H.animated && SendMessageTimeoutW(H.player, WMA_SWAP, 0, 0, SMTO_ABORTIFHUNG, 500, &done) && done) { Evaluate(); if (H.calm) Lighten(); return; }
@@ -226,8 +227,9 @@ static void Reload() {
     Evaluate();
 }
 
-static void OpenPanel() {      // varios clics seguidos son el mismo: mientras la ventana está naciendo no se pide otra
+static void OpenPanel(bool update = false) {      // varios clics seguidos son el mismo: mientras la ventana está naciendo no se pide otra
     if (Tracing()) Log(L"clic: ventana %d, proceso %d, %d ms", OpenWindow_(PANEL_CLASS) != nullptr, H.panel && WaitForSingleObject(H.panel, 0) == WAIT_TIMEOUT, int(GetTickCount64() - H.asked));
+    if (update) { if (HANDLE h = Spawn(L"--panel actualizar", NORMAL_PRIORITY_CLASS, nullptr)) { AllowSetForegroundWindow(GetProcessId(h)); CloseHandle(h); } return; }      // si ya hay una abierta, se lo pasa
     if (HWND w = OpenWindow_(PANEL_CLASS)) { DWORD pid; GetWindowThreadProcessId(w, &pid); AllowSetForegroundWindow(pid); if (IsIconic(w)) ShowWindowAsync(w, SW_RESTORE); SetForegroundWindow(w); return; }
     if (H.panel) { HANDLE one = OpenMutexW(SYNCHRONIZE, FALSE, (std::wstring(L"Local\\") + PANEL_CLASS).c_str()); if (one) CloseHandle(one); auto age = GetTickCount64() - H.asked; if (WaitForSingleObject(H.panel, 0) == WAIT_TIMEOUT && (age < 700 || (one && age < 5000))) return; CloseHandle(H.panel); H.panel = nullptr; }
     H.asked = GetTickCount64(); H.panel = Spawn(L"--panel", NORMAL_PRIORITY_CLASS, nullptr); if (H.panel) AllowSetForegroundWindow(GetProcessId(H.panel));
@@ -256,7 +258,7 @@ static void Menu() {
 }
 
 static void Another() { if (CfgInt(L"rotar_inicio", 0)) if (HANDLE h = Launch(L"--siguiente")) CloseHandle(h); }      // uno distinto al encender y al volver de la suspensión
-static void Retry() { H.stalls = 0; if (!H.failed) return; H.failed = false; H.failures = 0; Evaluate(); }      // un fallo pasajero de la gráfica no deja el fondo parado para siempre
+static void Retry() { H.stalls = 0; H.falls[0] = H.falls[1] = 0; if (!H.failed) return; H.failed = false; H.failures = 0; Evaluate(); }      // un fallo pasajero de la gráfica no deja el fondo parado para siempre
 static void GiveUp() {      // gráfica o archivo con problemas: se queda la imagen fija
     H.failed = true; KillTimer(H.wnd, T_POLL);
     Tray(NIM_MODIFY, Tr(L"El fondo ha fallado varias veces y se ha detenido. Queda la imagen fija.", L"The wallpaper failed several times and was stopped. The still image stays."));
@@ -271,7 +273,7 @@ static LRESULT CALLBACK HostProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WMA_TRAY:
         if (LOWORD(lp) == WM_LBUTTONUP) OpenPanel();
-        else if (LOWORD(lp) == NIN_BALLOONUSERCLICK) OpenPanel();
+        else if (LOWORD(lp) == NIN_BALLOONUSERCLICK) OpenPanel(std::exchange(H.news, false)); else if (LOWORD(lp) == NIN_BALLOONTIMEOUT) H.news = false;
         else if (LOWORD(lp) == WM_RBUTTONUP) Menu();
         else if (LOWORD(lp) == WM_MBUTTONUP) SendMessageW(w, WMA_TOGGLE, 0, 0);      // la rueda, sobre el icono: pausa
         else if (LOWORD(lp) == WM_MOUSEMOVE) { static ULONGLONG told = 0; if (auto t = GetTickCount64(); t - told > 2000) { told = t; Tray(NIM_MODIFY); } }      // al acercarse, que el rótulo esté al día
@@ -298,7 +300,7 @@ static LRESULT CALLBACK HostProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         H.player = (HWND)wp; H.starting = false; H.stalls = 0; H.startMs = GetTickCount64() - H.started; if (!H.calm) { H.calm = true; if (double s = SignedIn(); s < 600) Log(L"Al encender: programa abierto a los %.1f s de iniciar sesión y fondo en pantalla a los %.1f s", s - (GetTickCount64() - H.born) / 1000., s), Another(); LowImpact(); SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS); }      // sin gastar, pero que el clic en el icono responda enseguida
         PostMessageW(H.player, WMA_PAUSE, H.sent = H.visible ? ~H.seen : -1, 0); PostMessageW(H.player, WMA_TUNE, H.hush ? 1 : 2, 1);      // por si los ajustes o la barra de tareas han cambiado mientras nacía
         TrimSoon(); return 0;
-    case WMA_NEWS: Tray(NIM_MODIFY, (Tr(L"Hay una versión nueva, la ", L"There is a new version, ") + CfgGet(L"nueva", L"") + Tr(L". Pulsa aquí para actualizar.", L". Click here to update.")).c_str()); return 0;
+    case WMA_NEWS: H.news = true; Tray(NIM_MODIFY, (Tr(L"Hay una versión nueva, la ", L"There is a new version, ") + CfgGet(L"nueva", L"") + Tr(L". Pulsa aquí para actualizar.", L". Click here to update.")).c_str()); return 0;
     case WM_TIMER:
         if (wp == T_CHECK) {
             if (++H.burst < (int)std::size(kBurst)) SetTimer(w, T_CHECK, kBurst[H.burst], nullptr); else KillTimer(w, T_CHECK);
@@ -358,7 +360,8 @@ static void OnPlayerExit() {
         if (any) if (HANDLE h = Launch(L"--optimizar")) CloseHandle(h);
     }
     if (SignedIn() < 180) H.failures = std::min(H.failures, 1);      // recién encendido la gráfica puede no estar lista: se insiste
-    if (++H.failures >= 3) GiveUp(); else SetTimer(H.wnd, T_CHECK, 1500, nullptr);
+    auto t = GetTickCount64(); bool again = H.falls[1] && t - H.falls[1] < 30 * 60000; if (SignedIn() >= 180 && !(H.shellAt && t - H.shellAt < 120000)) { H.falls[1] = H.falls[0]; H.falls[0] = t; } else again = false;      // uno que aguanta unos minutos y se cae, una y otra vez, tampoco vale: a la tercera en media hora se deja
+    if (++H.failures >= 3 || again) GiveUp(); else SetTimer(H.wnd, T_CHECK, 1500, nullptr);
 }
 
 int RunHost(HINSTANCE hi) {

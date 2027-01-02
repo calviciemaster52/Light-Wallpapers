@@ -1,8 +1,10 @@
 // El programa se instala solo: el mismo .exe se copia a la carpeta de programas del usuario, sin permisos de administrador y sin descargar nada.
 #include "common.h"
+#include <aclapi.h>
 #include <shellapi.h>
 #include <shlobj_core.h>
 #include <tlhelp32.h>
+#include <algorithm>
 
 static const wchar_t kExe[] = L"LightWallpapers.exe", kOld[] = L"LightWallpapers.anterior.exe";
 // En pruebas todo se llama de otra manera: una prueba nunca puede tocar la instalación de verdad.
@@ -69,6 +71,66 @@ static HANDLE Start(const std::wstring& exe, const std::wstring& args, const std
     CloseHandle(pi.hThread); return pi.hProcess;
 }
 
+// ---------- Lo que guardó otra copia ----------
+// Quien usaba el programa sin instalar tiene sus fondos y ajustes al lado del .exe, y la copia instalada mira en su propia carpeta: parecería que
+// se ha perdido todo. Aquí se encuentra la copia de antes; traerla es cosa de copia.h. Solo se mira donde escribe este usuario: su registro, sus
+// accesos directos y lo que tiene abierto.
+static std::vector<std::wstring> Split(const std::wstring& t) { std::vector<std::wstring> v; for (size_t i = 0; i < t.size();) { auto e = std::min(t.find(L'|', i), t.size()); if (e > i) v.push_back(t.substr(i, e - i)); i = e + 1; } return v; }
+// El archivo es de este usuario o de los administradores. En un USB sin permisos no hay dueño que valga, y está en su mano.
+static bool Owned(const std::wstring& f) {
+    DWORD flags = 0; if (GetVolumeInformationW(f.substr(0, 3).c_str(), nullptr, 0, nullptr, nullptr, &flags, nullptr, 0) && !(flags & FILE_PERSISTENT_ACLS)) return true;
+    PSID who = nullptr; PSECURITY_DESCRIPTOR sd = nullptr; if (GetNamedSecurityInfoW(f.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &who, nullptr, nullptr, nullptr, &sd)) return false;
+    bool ok = who && IsWellKnownSid(who, WinBuiltinAdministratorsSid); HANDLE t; if (!ok && who && OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) { BYTE b[256]; DWORD n = 0; ok = GetTokenInformation(t, TokenUser, b, sizeof b, &n) && EqualSid(((TOKEN_USER*)b)->User.Sid, who); CloseHandle(t); } LocalFree(sd); return ok;
+}
+static bool Ours_(const std::wstring& exe) { auto n = exe.substr(exe.find_last_of(L'\\') + 1); return n.size() > 18 && !_wcsnicmp(n.c_str(), L"LightWallpapers", 15) && !_wcsicmp(n.c_str() + n.size() - 4, L".exe"); }
+// Tiene fondos que en esta biblioteca no están. Nunca se toca la red: un acceso directo viejo a otro PC dejaría esto esperando.
+static bool Holds(const std::wstring& d) {
+    if (d.size() < 4 || d[1] != L':' || Same(d, DataDir())) return false; auto kind = GetDriveTypeW(d.substr(0, 3).c_str()); if (kind != DRIVE_FIXED && kind != DRIVE_REMOVABLE) return false;
+    auto at = GetFileAttributesW((d + L"fondos").c_str()); if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY) || (at & FILE_ATTRIBUTE_REPARSE_POINT) || !Exists(d + L"config.ini") || !Owned(d + L"config.ini")) return false;
+    WIN32_FIND_DATAW f; HANDLE k = FindFirstFileW((d + L"fondos\\*").c_str(), &f); if (k == INVALID_HANDLE_VALUE) return false; bool some = false;
+    do { WIN32_FILE_ATTRIBUTE_DATA a{}; if ((f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || f.cFileName[0] == L'_') continue; some = !GetFileAttributesExW((LibraryDir() + f.cFileName).c_str(), GetFileExInfoStandard, &a) || a.nFileSizeLow != f.nFileSizeLow; } while (!some && FindNextFileW(k, &f)); FindClose(k); if (some) return true;
+    wchar_t v[300]; GetPrivateProfileStringW(L"fondo", L"actual", L"", v, 300, (d + L"config.ini").c_str()); auto now = CfgGet(L"actual", L""); return *v && _wcsicmp(v, L"original") && (now.empty() || now == L"original" || now == L"escena:ondas");      // sin fondos propios pero con sus ajustes, y aquí está todo por estrenar
+}
+static void LinksIn(const std::wstring& dir, std::vector<std::wstring>& exes, int deep) {
+    WIN32_FIND_DATAW f; HANDLE k = dir.empty() ? INVALID_HANDLE_VALUE : FindFirstFileW((dir + L"*").c_str(), &f); if (k == INVALID_HANDLE_VALUE) return;
+    do {
+        std::wstring n = f.cFileName; if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { if (deep && n[0] != L'.' && !(f.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) LinksIn(dir + n + L"\\", exes, deep - 1); continue; }
+        if (n.size() < 5 || _wcsicmp(n.c_str() + n.size() - 4, L".lnk")) continue; Com<IShellLinkW> l; Com<IPersistFile> p; wchar_t to[MAX_PATH] = L"";
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(l.put()))) && SUCCEEDED(l->QueryInterface(IID_PPV_ARGS(p.put()))) && SUCCEEDED(p->Load((dir + n).c_str(), STGM_READ)) && SUCCEEDED(l->GetPath(to, MAX_PATH, nullptr, SLGP_RAWPATH))) exes.push_back(to);
+    } while (FindNextFileW(k, &f)); FindClose(k);
+}
+static std::wstring ExeOf(HWND w) { DWORD pid = 0; GetWindowThreadProcessId(w, &pid); HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); wchar_t f[2048] = L""; DWORD n = 2048; if (h) { if (!QueryFullProcessImageNameW(h, 0, f, &n)) f[0] = 0; CloseHandle(h); } return f; }
+static std::vector<std::wstring> Traces() {      // carpetas donde ha estado el programa, sin mirar aún qué hay en ellas
+    std::vector<std::wstring> exes = {ExePath()}, dirs = Split(CfgGet(L"rastro", L"")); for (auto c : {HOST_CLASS, PANEL_CLASS}) if (HWND w = FindWindowW(c, nullptr)) exes.push_back(ExeOf(w));
+    if (Trial()) { wchar_t t[2048]; if (DWORD n = GetEnvironmentVariableW(L"FONDO_OTRAS", t, 2048); n && n < 2048) for (auto& d : Split(t)) dirs.push_back(d); }      // las pruebas dicen dónde: nunca encuentran lo de verdad
+    else {
+        for (auto& e : LinkedExes()) exes.push_back(e); LinksIn(Folder(FOLDERID_Desktop), exes, 0); LinksIn(Folder(FOLDERID_Programs), exes, 2); auto roam = Folder(FOLDERID_RoamingAppData); if (!roam.empty()) LinksIn(roam + L"Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\", exes, 0);
+        for (auto r : {L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache", L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store"}) {      // los programas que Windows recuerda haber abierto, aunque ya no haya ningún acceso
+            HKEY k; if (RegOpenKeyExW(HKEY_CURRENT_USER, r, 0, KEY_READ, &k)) continue; std::vector<wchar_t> n(16384); for (DWORD i = 0;; i++) { DWORD z = (DWORD)n.size(); auto e = RegEnumValueW(k, i, n.data(), &z, nullptr, nullptr, nullptr, nullptr); if (e == ERROR_MORE_DATA) continue; if (e) break; std::wstring s(n.data(), z); if (s.size() > 16 && !_wcsicmp(s.c_str() + s.size() - 16, L".FriendlyAppName")) s.resize(s.size() - 16); exes.push_back(s); } RegCloseKey(k);
+        }
+    }
+    for (auto& e : exes) if (Ours_(e)) dirs.push_back(e.substr(0, e.find_last_of(L'\\') + 1));
+    std::vector<std::wstring> v; for (auto& d : dirs) { if (!d.empty() && d.back() != L'\\') d += L'\\'; if (std::none_of(v.begin(), v.end(), [&](auto& x) { return Same(x, d); })) v.push_back(d); } return v;
+}
+// La copia que se usaba hasta que se instaló esta. Lo apunta Install; en lo instalado antes de que existiera esto, es la que se cerró justo entonces,
+// y ahí solo se añade lo que falte: quizá lleve días eligiendo aquí sus ajustes.
+static std::wstring InUse_() {      // la que está en marcha o, si no hay ninguna y aquí está todo por estrenar, la que se abre al encender. Un acceso viejo no dice que se use
+    auto dir = [](const std::wstring& e) { return e.substr(0, e.find_last_of(L'\\') + 1); }; if (HWND w = FindWindowW(HOST_CLASS, nullptr)) return dir(ExeOf(w)); if (Trial()) return L"";
+    WIN32_FIND_DATAW f; if (HANDLE k = FindFirstFileW((LibraryDir() + L"*").c_str(), &f); k != INVALID_HANDLE_VALUE) { bool own = false; do own = !(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && f.cFileName[0] != L'_'; while (!own && FindNextFileW(k, &f)); FindClose(k); if (own) return L""; }
+    auto v = LinkedExes(); return dir(v[0].empty() ? v[1] : v[0]);
+}
+int OldRules(const std::wstring& d) {
+    if (!CfgGet(L"atendidas", L"").empty()) return 0; if (auto m = CfgGet(L"manda", L""); !m.empty()) return Same(m, d) ? 2 : 0; auto in = InstallDir(); if (in.empty()) return 0;
+    WIN32_FILE_ATTRIBUTE_DATA a{}, b{}; if (!GetFileAttributesExW(in.substr(0, in.size() - 1).c_str(), GetFileExInfoStandard, &a) || !GetFileAttributesExW((d + L"config.ini").c_str(), GetFileExInfoStandard, &b)) return 0;
+    auto at = [](FILETIME t) { return LONGLONG(ULONGLONG(t.dwHighDateTime) << 32 | t.dwLowDateTime); }; auto gap = at(a.ftCreationTime) - at(b.ftLastWriteTime); return std::max(gap, -gap) < 600 * 10000000ll;
+}
+std::vector<std::wstring> OldData() {      // la usada más tarde, primero. Una copia portátil se basta sola: no busca nada en el PC donde se abre
+    std::vector<std::pair<ULONGLONG, std::wstring>> v; if (Same(DataDir(), BaseDir()) && !Installed()) return {}; auto done = Split(CfgGet(L"atendidas", L""));
+    for (auto& d : Traces()) { if (std::any_of(done.begin(), done.end(), [&](auto& x) { return Same(x, d); }) || !Holds(d)) continue; WIN32_FILE_ATTRIBUTE_DATA a{}; GetFileAttributesExW((d + L"config.ini").c_str(), GetFileExInfoStandard, &a); v.push_back({ULONGLONG(a.ftLastWriteTime.dwHighDateTime) << 32 | a.ftLastWriteTime.dwLowDateTime, d}); }
+    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; }); std::stable_partition(v.begin(), v.end(), [](auto& x) { return OldRules(x.second) != 0; }); std::vector<std::wstring> r; for (auto& [t, d] : v) r.push_back(d); return r;
+}
+void OldDone(const std::wstring& dir) { CfgSet(L"atendidas", CfgGet(L"atendidas", L"") + dir + L"|"); }
+
 // El vigilante que esté en marcha se cierra al final, con todo ya en su sitio: si algo falla, el fondo ni se entera.
 bool Install(bool desktopIcon, bool startWithPc, bool rightClick) {
     auto dir = InstallDir(), exe = dir + kExe, old = dir + kOld; if (dir.empty() || Installed()) return false;
@@ -78,6 +140,7 @@ bool Install(bool desktopIcon, bool startWithPc, bool rightClick) {
         bool on = false; if (had && (why == ERROR_ACCESS_DENIED || why == ERROR_SHARING_VIOLATION)) { on = FindWindowW(HOST_CLASS, nullptr) != nullptr; Shut(HOST_CLASS); ok = PutProgram(ExePath(), exe, old); why = GetLastError(); }      // el apartado de otra vez sigue en marcha
         if (!ok) { Log(L"Instalar: no se pudo copiar el programa, error %lu", why); if (on) if (HANDLE h = Launch(L"--silencio")) CloseHandle(h); if (!had) RemoveDirectoryW(dir.c_str()); return false; }
     }
+    { std::wstring t; for (auto& d : Traces()) if (Holds(d)) t += d + L"|"; if (!t.empty()) { CfgSet(L"rastro", t); if (auto d = InUse_(); Holds(d)) CfgSet(L"manda", d); } }      // antes de que el arranque y el clic derecho pasen a ser de la copia nueva: luego ya no dirían dónde estaba la otra
     auto link = LinkIn(FOLDERID_Programs); const wchar_t* step = L"";
     if (ok) { step = L"crear el acceso directo"; ok = PutLink(link, exe, dir); why = GetLastError(); }
     if (ok) { step = L"apuntarlo en Windows"; ok = Register(exe, dir); why = GetLastError(); }
@@ -96,6 +159,9 @@ bool Install(bool desktopIcon, bool startWithPc, bool rightClick) {
 int RunInstalled(const std::wstring& flags) {
     if (flags.size() < 2 || !Safe()) return 1; SetAutostart(flags[0] == L'1');
     SetContextMenu(flags[1] == L'1');
+    if (auto was = CfgGet(L"volver", L""); !was.empty()) {      // se desinstaló sin borrar los fondos: al volver a instalarla, sigue el que estaba puesto
+        auto all = Library(); bool have = std::any_of(all.begin(), all.end(), [&](auto& i) { return !_wcsicmp(i.id.c_str(), was.c_str()); }); if (have && CfgGet(L"actual", L"") == L"original") { CfgSet(L"actual", was); CfgSet(L"pantallas", CfgGet(L"volver_pantallas", L"0")); if (HANDLE h = Launch(L"--aplicar callado")) CloseHandle(h); } CfgSet(L"volver", L""); CfgSet(L"volver_pantallas", L"");
+    }
     return 0;
 }
 
@@ -114,7 +180,7 @@ static bool Erase(const std::wstring& dir) {
 // A la papelera, y solo lo que el programa crea. Windows avisa si algo no cabe en ella.
 static bool DropData() {
     if (!OwnData()) return false; auto d = DataDir(); std::wstring from; DeleteFileW((d + L"cuenta.dat").c_str()); DeleteFileW((d + L"cuenta.dat.nuevo").c_str());      // la sesión de la galería, del todo: no pinta nada en la papelera
-    for (auto n : {L"config.ini", L"registro.txt", L"recuperado.crea", L"bloqueo.jpg", L"pegado.png", L"config.ini.nuevo", L"fondos", L"galeria", L"temporal", L"herramientas", L"compartir"}) if (Exists(d + n)) { from += d + n; from += L'\0'; }
+    for (auto n : {L"config.ini", L"config.antes.ini", L"registro.txt", L"recuperado.crea", L"bloqueo.jpg", L"pegado.png", L"config.ini.nuevo", L"fondos", L"galeria", L"temporal", L"herramientas", L"compartir"}) if (Exists(d + n)) { from += d + n; from += L'\0'; }
     if (!from.empty()) { SHFILEOPSTRUCTW op{}; op.wFunc = FO_DELETE; op.pFrom = from.c_str(); op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING; if (SHFileOperationW(&op) || op.fAnyOperationsAborted) return false; }
     if (!Same(d, InstallDir())) RemoveDirectoryW(d.c_str());
     return true;
@@ -137,7 +203,7 @@ int RunUninstall(bool quiet) {
         wipe = MessageBoxW(nullptr, Tr(L"¿Borrar también los fondos que has añadido y tus ajustes?\nIrán a la papelera. Si eliges «No», se quedan por si vuelves.", L"Also delete the wallpapers you added and your settings?\nThey go to the recycle bin. Choose \"No\" to keep them in case you come back."), title.c_str(), MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES;
     }
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); for (auto c : {HOST_CLASS, PANEL_CLASS, CREATOR_CLASS}) Shut(c); StopRest();
-    if (!CfgGet(L"actual", L"").empty()) { CfgSet(L"actual", L"original"); CfgSet(L"pantallas", L"0"); if (wipe) KeepOriginal(); RunApply(true); }      // vacío: nunca llegó a poner un fondo, y no se sabe cuál había
+    if (auto was = CfgGet(L"actual", L""); !was.empty()) { if (was != L"original" && !wipe) { CfgSet(L"volver", was); CfgSet(L"volver_pantallas", std::to_wstring(Layout())); } CfgSet(L"actual", L"original"); CfgSet(L"pantallas", L"0"); if (wipe) KeepOriginal(); RunApply(true); }      // vacío: nunca llegó a poner un fondo, y no se sabe cuál había
     if (!CfgGet(L"inicio", L"").empty() || StartsHere()) SetAutostart(false);      // lo que sea de una copia portátil no se toca
     if (Same(ContextExe(), ExePath())) SetContextMenu(false);
     SetSaver(false); DropLink(LinkIn(FOLDERID_Programs)); DropLink(LinkIn(FOLDERID_Desktop));
