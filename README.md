@@ -14,7 +14,7 @@ Un solo archivo de 4 MB · Gratis · Windows 10 y 11 · Sin permisos de administ
 
 </div>
 
-Un fondo animado no debería frenar tu PC. Este es un solo archivo, gratis, sin anuncios ni cuentas. Se mueve mientras ves el escritorio y se para cuando lo tapas.
+Un fondo animado no debería frenar tu PC. Este es un solo archivo, gratis y sin anuncios, y no hace falta cuenta para usarlo. Se mueve mientras ves el escritorio y se para cuando lo tapas.
 
 ## Instalar
 
@@ -80,7 +80,7 @@ Un fondo creado es un solo archivo pequeño, sin código dentro, que puedes guar
 - **Se mueve con la música.** Las escenas reaccionan a lo que suena en el PC y, si quieres, aparecen barras de sonido. No usa el micrófono. Se apaga con un clic.
 - **Se actualiza con un botón.** Te avisa una vez cuando sale una versión y se pone sola si pulsas «Actualizar». También en Ajustes → «Actualizaciones». Comprueba la huella de la descarga antes de tocar nada y conserva tus fondos y ajustes.
 - **El sonido de tus vídeos, si quieres.** Pegado a la imagen y con el bucle sin cortes. Un solo interruptor para toda la app, que siempre dice la verdad: si suena, o por qué no. Calla solo cuando suena otra cosa.
-- **Tiene una galería.** Los fondos de la casa vienen dentro y se ponen con un clic, sin internet. Los que comparte la gente tienen 17 categorías y filtros por tipo, 4K, sonido o los que aún no tienes. Mira la ficha y descarga varios a la vez; lo que baja se puede parar cuando quieras.
+- **Tiene una galería.** Los fondos de la casa vienen dentro y se ponen con un clic, sin internet. Los que comparte la gente tienen 17 categorías y filtros por tipo, 4K, sonido o los que aún no tienes. Busca por nombre o por autor, ordena por los más votados y descarga varios a la vez; lo que baja se puede parar cuando quieras. Con una cuenta gratuita, sin correo ni teléfono, también puedes subir los tuyos, votar, dejar reseñas y denunciar.
 - **Entiende tus pantallas.** El mismo fondo en todas, uno distinto en cada una o uno repartido entre todas, a la par o con desfase.
 - **Trae cinco escenas:** Mar de puntos, Esfera, Lluvia de noche, Cosmos y Aurora. Se dibujan en directo, no son vídeos, y siguen un poco al ratón.
 - **Se ajusta a ti.** Color, fondo y cuadrícula de la propia ventana, un fondo de día y otro de noche, programas con los que parar, atajos de teclado y salvapantallas.
@@ -144,16 +144,19 @@ Sí. Pasa con los programas que no llevan una firma de pago. Pulsa «Más inform
 MP4, MKV, WebM, MOV, AVI, WMV, MPG, TS, GIF, WebP, AVIF, JPG, PNG y otros. Algunos dependen de los códecs de tu Windows. Para los más raros, como FLV o ProRes, te ofrece instalar [FFmpeg](https://ffmpeg.org), que es gratis.
 
 **¿Envía algo a internet?**
-No envía nada tuyo. Solo se conecta cuando abres la galería, «Acerca de» o «Actualizaciones», cuando pegas un enlace, al actualizarlo o si aceptas instalar FFmpeg o yt-dlp. También mira en GitHub, unas pocas veces al día, si hay versión nueva; se apaga en Ajustes → «Actualizaciones». No hay cuentas, anuncios ni estadísticas.
+No envía nada tuyo. Solo se conecta cuando abres la galería, «Acerca de» o «Actualizaciones», cuando pegas un enlace, al actualizarlo o si aceptas instalar FFmpeg o yt-dlp. También mira en GitHub, unas pocas veces al día, si hay versión nueva; se apaga en Ajustes → «Actualizaciones». No hay anuncios ni estadísticas. La cuenta es opcional y solo sirve para subir, votar y opinar: [qué se guarda y qué no](PRIVACIDAD.md).
 
 **¿Es segura la galería?**
-Solo admite vídeos, imágenes y creaciones del editor, que son datos y nunca programas. Al subir, el programa no envía tu archivo: lo vuelve a generar desde cero, así que lo que hubiera escondido dentro se queda fuera. Al descargar se comprueba su huella y que por dentro sea de verdad lo que dice ser; si no, se descarta sin abrirlo. Si ves algo que no debería estar, clic derecho → «Avisar de un problema».
+Solo admite vídeos, imágenes y creaciones del editor, que son datos y nunca programas. Al subir, el programa no envía tu archivo: lo vuelve a generar desde cero, así que lo que hubiera escondido dentro se queda fuera. Al descargar se comprueba su huella y que por dentro sea de verdad lo que dice ser; si no, se descarta sin abrirlo. El primer fondo de cada cuenta lo revisa una persona antes de publicarse. Si ves algo que no debería estar, clic derecho → «Denunciar».
 
 **¿Puedo descargar cualquier vídeo de YouTube?**
 Úsalo con vídeos tuyos o que tengas permiso para descargar. El límite es de 500 MB, sin tope de duración. A veces YouTube bloquea durante un rato las descargas de una conexión o pide iniciar sesión: el programa te lo dice tal cual y no intenta saltárselo. Prueba más tarde, o descarga el vídeo por tu cuenta y arrástralo.
 
 **¿Cómo se comparte un fondo?**
-El programa prepara una copia limpia, sin tus datos, y abre una página de GitHub con todo escrito: arrastras el archivo y la envías (hace falta una cuenta gratuita de GitHub). Se revisa antes de publicarse.
+Todo se hace dentro del programa. En «Galería» pulsa «Compartir uno», ponle título y categorías y pulsa «Publicar». El programa sube una copia limpia, sin tus datos. Hace falta una cuenta, que se crea ahí mismo en un minuto, y se puede subir un fondo por hora.
+
+**¿Y si olvido la contraseña de la cuenta?**
+Al crearla se te da un código de recuperación: con él eliges otra. Guárdalo bien, porque no pedimos tu correo y sin el código no podemos devolvértela. En tu perfil puedes activar además la verificación en dos pasos.
 
 **¿Admite páginas web o fondos de Wallpaper Engine?**
 Páginas web, no: haría falta un navegador entero en marcha y dejaría de ser ligero. De Wallpaper Engine trae los vídeos, las imágenes y la imagen principal de las escenas; sus efectos propios, no.
@@ -220,7 +223,7 @@ El programa aparece en `dist`. GitHub lo compila y lo prueba en un Windows limpi
 **Questions**
 
 - *Is the Windows warning normal?* Yes, for apps without a paid signature. The code is here and you can build it yourself. Only download it from this page: the app itself checks that every new version is the one published here.
-- *Does it send anything?* No accounts, ads or statistics. It only goes online for the gallery, links you paste, the free helpers (yt-dlp, FFmpeg) if you accept them, and to check GitHub for a new version a few times a day, which you can turn off in Settings → Updates.
+- *Does it send anything?* No ads or statistics. An account is optional and only needed to upload, vote and review in the gallery; it asks for no email or phone ([what is stored](PRIVACIDAD.md), in Spanish). It only goes online for the gallery, links you paste, the free helpers (yt-dlp, FFmpeg) if you accept them, and to check GitHub for a new version a few times a day, which you can turn off in Settings → Updates.
 - *Where is everything?* The app in `%LOCALAPPDATA%\Programs\Light Wallpapers`, your wallpapers in `%LOCALAPPDATA%\Light Wallpapers`. Uninstall from Windows Settings → Apps.
 
 The app is in English on any PC that isn't set to Spanish. Requires 64-bit Windows 10 or 11. Tried it with several monitors? [Tell me how it went](https://github.com/calviciemaster52/Light-Wallpapers/issues).

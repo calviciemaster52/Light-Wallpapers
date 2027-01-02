@@ -54,7 +54,7 @@ std::string Translate(const std::string& s, bool en) {
 enum Tk { K_END, K_LINE, K_NUM, K_STR, K_NAME, K_SIGN };
 struct Token { Tk k; std::string s, raw; double n = 0; int line = 0; };
 struct Reader {
-    Tree& t; std::vector<Token> v; size_t at = 0; int deep = 0, loops = 0; bool inFun = false;
+    Tree& t; std::vector<Token> v; size_t at = 0; int deep = 0, loops = 0; bool inFun = false; std::vector<int> tall;      // tall: cuántos niveles cuelgan de cada nodo. «1+1+1…» no anida al leerlo, pero sí al recorrerlo, y unas miles agotaban la pila
     void Bad(int line, std::wstring w) { if (t.faults.size() < 8) t.faults.push_back({line, std::move(w)}); }
     bool Lex(const std::string& s) {
         int line = 0, round = 0; if (s.size() > 65536) { Bad(0, S2(L"El guion es demasiado largo", L"The script is too long")); return false; }
@@ -75,7 +75,7 @@ struct Reader {
     bool Sign(const char* s) { if (Now().k == K_SIGN && Now().s == s) { at++; return true; } return false; }
     bool IsWord(const Token& k, const char* es, const char* en) const { return k.k == K_NAME && (k.s == es || k.s == en); } bool Word(const char* es, const char* en) { if (IsWord(Now(), es, en)) { at++; return true; } return false; }
     void Lines() { while (Now().k == K_LINE) at++; }
-    int Add(int kind, int line, std::vector<int> kids = {}, std::string s = "", double n = 0) { if (t.n.size() > 40000) { if (t.faults.empty()) Bad(line, S2(L"El guion es demasiado largo", L"The script is too long")); return 0; } Node q; q.kind = kind; q.line = line; q.kids = std::move(kids); q.s = std::move(s); q.num = n; t.n.push_back(std::move(q)); return (int)t.n.size() - 1; }
+    int Add(int kind, int line, std::vector<int> kids = {}, std::string s = "", double n = 0) { if (t.n.size() > 40000) { if (t.faults.empty()) Bad(line, S2(L"El guion es demasiado largo", L"The script is too long")); return 0; } int h = 1; for (int k : kids) h = std::max(h, tall[k] + 1); if (h > 300 && t.faults.empty()) Bad(line, S2(L"Esta cuenta es demasiado larga: guarda una parte en una variable", L"This expression is too long: keep part of it in a variable")); tall.push_back(h); Node q; q.kind = kind; q.line = line; q.kids = std::move(kids); q.s = std::move(s); q.num = n; t.n.push_back(std::move(q)); return (int)t.n.size() - 1; }
     bool stop() const { return !t.faults.empty(); }
     std::wstring Seen() const { return Now().k == K_END ? S2(L"el final", L"the end") : Now().k == K_LINE ? S2(L"el final de la línea", L"the end of the line") : L"«" + W(Now().raw.empty() ? Now().s : Now().raw) + L"»"; }
     bool Need(const char* s, int from = -1) { if (Sign(s)) return true; if (!stop()) Bad(from < 0 ? Line() : from, S2(L"Falta «", L"Missing «") + W(s) + S2(L"», y en su lugar está ", L"»; found instead ") + Seen()); return false; }      // from: la línea donde se abrió
@@ -99,7 +99,7 @@ struct Reader {
     int Block() { int l = Line(); Lines(); if (!Need("{")) return Add(N_BLOCK, l); Deep d(*this); std::vector<int> k; for (;;) { Lines(); if (stop() || Sign("}")) break; if (Now().k == K_END) { Bad(l, S2(L"Falta cerrar esta llave «{»", L"This «{» is never closed")); break; } k.push_back(Stat()); } return Add(N_BLOCK, l, std::move(k)); }
     void End() { if (stop() || Now().k == K_LINE || Now().k == K_END || (Now().k == K_SIGN && Now().s == "}")) return; Bad(Line(), S2(L"Sobra algo aquí: ", L"Unexpected here: ") + Seen()); }
     bool ElseHere(size_t& skip) const { auto& a = v[at]; if (IsWord(a, "sino", "else")) { skip = 1; return true; } if (IsWord(a, "si", "si") && IsWord(Ahead(), "no", "no") && ((Ahead(2).k == K_SIGN && Ahead(2).s == "{") || Ahead(2).k == K_LINE || IsWord(Ahead(2), "si", "if"))) { skip = 2; return true; } return false; }      // «si no {» es «si no»; «si no listo {» es preguntar lo contrario
-    int If() { int l = Line(), c = Expr(), a = Block(); size_t was = at, skip = 0; Lines(); if (!stop() && ElseHere(skip)) { at += skip; if (Word("si", "if")) return Add(N_IF, l, {c, a, If()}); return Add(N_IF, l, {c, a, Block()}); } at = was; return Add(N_IF, l, {c, a}); }
+    int If(int chain = 0) { int l = Line(); if (chain > 200 && !stop()) Bad(l, S2(L"Hay demasiados «si no» seguidos", L"Too many «else» in a row")); int c = Expr(), a = Block(); size_t was = at, skip = 0; Lines(); if (!stop() && ElseHere(skip)) { at += skip; if (Word("si", "if")) return Add(N_IF, l, {c, a, If(chain + 1)}); return Add(N_IF, l, {c, a, Block()}); } at = was; return Add(N_IF, l, {c, a}); }
     int Loop(int kind, int l, std::vector<int> k, const std::string& s) { loops++; k.push_back(Block()); loops--; return Add(kind, l, std::move(k), s); }
     int Stat() {
         int l = Line(); Deep d(*this); if (stop()) return Add(N_BLOCK, l); if (Word("si", "if")) return If();
@@ -132,12 +132,12 @@ Tree Parse(const std::string& s) { Tree t; Reader r{t}; if (r.Lex(s)) r.Top(); r
 
 // ---------- Valores ----------
 struct Obj; struct Val { enum : uint8_t { NUM, TEXT, LIST, LAYER } k = NUM; union { double n; Obj* o; }; Val(double d = 0) : n(d) {} Val(const Val& v); Val(Val&& v) noexcept : k(v.k), n(v.n) { if (v.k == TEXT || v.k == LIST) o = v.o; v.k = NUM; v.n = 0; } Val& operator=(Val v) noexcept { std::swap(k, v.k); char a[sizeof n]; memcpy(a, &n, sizeof n); memcpy(&n, &v.n, sizeof n); memcpy(&v.n, a, sizeof n); return *this; } ~Val(); bool heap() const { return k == TEXT || k == LIST; } };
-struct Obj { int refs = 0; std::string s; std::vector<Val> v; static inline thread_local long long all = 0, work = 0; long long size = 0; void Size(long long z) { all += z - size; size = z; } Obj() { Size(64); } ~Obj() { all -= size; } };
+struct Obj { int refs = 0; std::string s; std::vector<Val> v; static inline thread_local long long all = 0, work = 0; long long size = 0; static constexpr long long kFull = 24 << 20; void Size(long long z) { all += z - size; size = z; } Obj() { Size(64); } ~Obj() { all -= size; } };
 Val::Val(const Val& v) : k(v.k), n(v.n) { if (heap()) { o = v.o; o->refs++; } } Val::~Val() { if (heap() && !--o->refs) delete o; }
-static Val Txt(std::string s) { if (s.size() > 4000) s.resize(4000); Val v; v.k = Val::TEXT; v.o = new Obj; v.o->refs = 1; v.o->s = std::move(s); v.o->Size(64 + (long long)v.o->s.size()); return v; }
+static Val Txt(std::string s) { if (s.size() > 4000) s.resize(4000); Obj::work += (long long)s.size() / 64; Val v; v.k = Val::TEXT; v.o = new Obj; v.o->refs = 1; v.o->s = std::move(s); v.o->Size(64 + (long long)v.o->s.size()); return v; }
 static Val Lst(std::vector<Val> l = {}) { Val v; v.k = Val::LIST; v.o = new Obj; v.o->refs = 1; v.o->v = std::move(l); v.o->Size(64 + 16 * (long long)v.o->v.size()); return v; }
-static std::string Show(const Val& v, int deep = 0) { if (v.k == Val::TEXT) return v.o->s; if (v.k == Val::LAYER) return "capa " + std::to_string(int(v.n)); if (v.k == Val::LIST) { std::string r = "["; for (size_t i = 0; i < v.o->v.size() && r.size() < 400; i++) r += (i ? ", " : "") + (deep > 3 ? std::string("...") : Show(v.o->v[i], deep + 1)); return r + "]"; } char b[40]; if (v.n == std::floor(v.n) && std::abs(v.n) < 1e15) snprintf(b, 40, "%.0f", v.n); else snprintf(b, 40, "%.4g", v.n); return b; }
-static Val Copy(const Val& v, int deep = 0) { if (v.k != Val::LIST) return v; std::vector<Val> l; Obj::work += 4 + (long long)v.o->v.size() / 4; if (deep < 8) for (auto& x : v.o->v) l.push_back(Copy(x, deep + 1)); return Lst(std::move(l)); }      // una lista dentro de otra va copiada: así no hay círculos ni memoria perdida
+static std::string Show(const Val& v, int deep = 0) { if (v.k == Val::TEXT) { Obj::work += (long long)v.o->s.size() / 64; return v.o->s; } if (v.k == Val::LAYER) return "capa " + std::to_string(int(v.n)); if (v.k == Val::LIST) { std::string r = "["; for (size_t i = 0; i < v.o->v.size() && r.size() < 400; i++) r += (i ? ", " : "") + (deep > 3 ? std::string("...") : Show(v.o->v[i], deep + 1)); return r + "]"; } char b[40]; if (v.n == std::floor(v.n) && std::abs(v.n) < 1e15) snprintf(b, 40, "%.0f", v.n); else snprintf(b, 40, "%.4g", v.n); return b; }
+static Val Copy(const Val& v, int deep = 0) { if (v.k != Val::LIST) return v; std::vector<Val> l; Obj::work += 4 + (long long)v.o->v.size() / 4; if (deep < 8) for (auto& x : v.o->v) { if (Obj::all > Obj::kFull) break; l.push_back(Copy(x, deep + 1)); } return Lst(std::move(l)); }      // una lista dentro de otra va copiada: así no hay círculos ni memoria perdida. Pasado el tope ya no se copia más: una sola orden podía multiplicarlo por 200
 
 // ---------- Compilación ----------
 enum Op : uint8_t { O_NUM, O_STR, O_GET, O_PUT, O_LGET, O_LPUT, O_IN, O_ADD, O_SUB, O_MUL, O_DIV, O_MOD, O_POW, O_NEG, O_NOT, O_EQ, O_NE, O_LT, O_LE, O_GT, O_GE, O_JMP, O_JZ, O_JZK, O_JNZK, O_LIST, O_INDEX, O_SETIX, O_PROP, O_SETPR, O_LAYER, O_FUN, O_CALL, O_RET, O_POP, O_LOOP, O_EACH, O_BOOL };
@@ -193,7 +193,7 @@ struct Maker {
 struct Runner {
     Machine& m; Code& c; World& w; long long left; std::vector<Val> st; int deep = 0; std::wstring bad; int line = 0;
     bool Fail(std::wstring s) { if (bad.empty()) bad = std::move(s); return false; }
-    static double N(const Val& v) { return v.k == Val::NUM || v.k == Val::LAYER ? v.n : v.k == Val::LIST ? double(v.o->v.size()) : Ok(strtod(v.o->s.c_str(), nullptr)); } static bool True(const Val& v) { return v.k == Val::TEXT ? !v.o->s.empty() : N(v) != 0; }
+    static double N(const Val& v) { return v.k == Val::NUM || v.k == Val::LAYER ? v.n : v.k == Val::LIST ? double(v.o->v.size()) : (Obj::work += (long long)v.o->s.size() / 8, Ok(strtod(v.o->s.c_str(), nullptr))); } static bool True(const Val& v) { return v.k == Val::TEXT ? !v.o->s.empty() : N(v) != 0; }
     static double Ok(double d) { return std::isfinite(d) ? d : 0; }
     double Dice() { auto& x = c.dice; x ^= x << 13; x ^= x >> 7; x ^= x << 17; return double(x >> 11) / 9007199254740992.; }
     bool Layer(const Val& v, int& k) { k = v.k == Val::LAYER ? int(v.n) : -1; if (w.Valid(k)) return true; return Fail(S2(L"Delante del punto tiene que ir una capa", L"A layer must go before the dot")); }
@@ -221,7 +221,7 @@ struct Runner {
                 case O_POP: st.pop_back(); break; case O_FUN: if (!Run(i.a)) { deep--; return false; } break; case O_RET: { Val v = pop(); st.resize(base); st.push_back(std::move(v)); deep--; return true; }
                 case O_CALL: { size_t n = i.n, b = st.size() - n; Val r; if (!Call(i.a, n ? &st[b] : nullptr, (int)n, r)) { deep--; return false; } st.resize(b); st.push_back(std::move(r)); break; }
             }
-            left -= Obj::work; Obj::work = 0; if (Obj::all > 24 << 20) { deep--; return Fail(S2(L"El guion guarda demasiadas cosas a la vez", L"The script keeps too many things at once")); }
+            left -= Obj::work; Obj::work = 0; if (Obj::all > Obj::kFull) { deep--; return Fail(S2(L"El guion guarda demasiadas cosas a la vez", L"The script keeps too many things at once")); }
         }
     }
     static double Hash(double x, double y) { double s = std::sin(std::fmod(x, 6283.) * 127.1 + std::fmod(y, 6283.) * 311.7) * 43758.5453; return s - std::floor(s); }
@@ -256,7 +256,7 @@ void Machine::Turn(const std::string& d, double v) { for (size_t k = 0; k < dial
 bool Machine::flows() const { return c && c->flows; } bool Machine::listens() const { return c && c->listens; } bool Machine::looks() const { return c && c->looks; } bool Machine::paints() const { return c && c->paints; } bool Machine::reaches() const { return c && c->reaches; }
 double Machine::rest(double t) const { if (!c || broken) return 3600; if (!c->begun || !c->loops.empty()) return 0; double r = 3600; for (auto& q : c->timers) r = std::min(r, std::max(0., q.next - t)); return r; }
 bool Machine::Frame(World& w) {
-    if (!c || broken) return false; shapes.clear(); bool first = !c->begun; Runner r{*this, *c, w, first ? std::max(budget, 6000000ll) : budget}; long long all = r.left; auto go = [&](int id) { r.st.clear(); return r.Run(id); }; bool ok = true;
+    if (!c || broken) return false; shapes.clear(); Obj::work = 0; bool first = !c->begun; Runner r{*this, *c, w, first ? std::max(budget, 6000000ll) : budget}; long long all = r.left; auto go = [&](int id) { r.st.clear(); return r.Run(id); }; bool ok = true;
     if (first) { c->begun = true; ok = go(c->top); for (int k : c->starts) ok = ok && go(k); } bool down = w.in[I_DOWN] > .5; if (down && c->wasDown < .5) for (int k : c->clicks) ok = ok && go(k); c->wasDown = down;
     for (auto& q : c->timers) if (ok && w.in[I_T] >= q.next) { ok = go(q.every); double e = ok && !r.st.empty() ? Runner::N(r.st.back()) : 1; if (ok) ok = go(q.fun); e = std::max(e, .01); q.next = q.next + e > w.in[I_T] ? q.next + e : w.in[I_T] + e; } for (int k : c->loops) ok = ok && go(k);
     spent = all - r.left; if (!ok) { fault = {r.line, r.bad}; broken = true; } return ok;

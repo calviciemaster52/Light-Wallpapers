@@ -19,7 +19,7 @@ static struct {
     std::vector<Monitor> mons; LONG animated = 0, seen = 0, sent = 0; bool onBattery = false, stopOnBattery = true, stopOnGame = true;
     bool visible = true, manual = false, locked = false, displayOff = false, failed = false;
     bool saver = false, starting = false; bool sleeping = false;
-    int failures = 0, burst = 0; ULONGLONG started = 0, startMs = 0, eventAt = 0; UINT taskbarMsg = 0;
+    int failures = 0, stalls = 0, burst = 0; ULONGLONG started = 0, startMs = 0, eventAt = 0, shellAt = 0; UINT taskbarMsg = 0;
     HANDLE panel = nullptr; ULONGLONG asked = 0; bool calm = false; ULONGLONG born = GetTickCount64(); bool thrift = false; int card = 0; std::vector<std::wstring> rules, quiets; bool rule = false, hush = false, away = false; UINT awayAfter = 0; HWND ruleWnd = nullptr;      // rules: programas que paran el fondo; quiets: los que solo lo callan; away: nadie toca el PC desde hace rato
 } H;
 
@@ -214,7 +214,7 @@ static void Lighten() { for (auto& m : H.mons) if (auto id = WallpaperFor(m); id
 static void Reload() {
     H.mons = Monitors(); H.animated = 0; for (size_t i = 0; i < H.mons.size(); i++) if (NeedsPlayer(WallpaperFor(H.mons[i])) && !OptionsOf(H.mons[i]).still) H.animated |= 1 << i;
     H.saver = CfgInt(L"ahorro", 0) != 0; H.stopOnBattery = CfgInt(L"bateria", 1) == 1; H.stopOnGame = CfgInt(L"juego", 1) != 0; Battery(); PlanNext(); H.rules.clear(); H.quiets.clear(); for (auto& k : CfgKeys(L"parar")) (CfgIn(L"parar", k) == L"2" ? H.quiets : H.rules).push_back(k); H.awayAfter = UINT(std::clamp(CfgInt(L"ausente", 0), 0, 600)) * 60000; if (!H.awayAfter) { H.away = false; KillTimer(H.wnd, T_AWAY); } H.ruleWnd = nullptr; Keys(); PlanDay();
-    H.failed = false; H.failures = 0;
+    H.failed = false; H.failures = H.stalls = 0;
     if (int card = CfgInt(L"grafica", 0); std::exchange(H.card, card) != card) { StopPlayer(); H.visible = false; }      // otra gráfica: hay que empezar de nuevo
     // Con el reproductor ya abierto se le pide que cambie él mismo: la gráfica está lista y el cambio es inmediato.
     if (DWORD_PTR done = 0; H.player && H.animated && SendMessageTimeoutW(H.player, WMA_SWAP, 0, 0, SMTO_ABORTIFHUNG, 500, &done) && done) { Evaluate(); if (H.calm) Lighten(); return; }
@@ -256,10 +256,17 @@ static void Menu() {
 }
 
 static void Another() { if (CfgInt(L"rotar_inicio", 0)) if (HANDLE h = Launch(L"--siguiente")) CloseHandle(h); }      // uno distinto al encender y al volver de la suspensión
-static void Retry() { if (!H.failed) return; H.failed = false; H.failures = 0; Evaluate(); }      // un fallo pasajero de la gráfica no deja el fondo parado para siempre
+static void Retry() { H.stalls = 0; if (!H.failed) return; H.failed = false; H.failures = 0; Evaluate(); }      // un fallo pasajero de la gráfica no deja el fondo parado para siempre
+static void GiveUp() {      // gráfica o archivo con problemas: se queda la imagen fija
+    H.failed = true; KillTimer(H.wnd, T_POLL);
+    Tray(NIM_MODIFY, Tr(L"El fondo ha fallado varias veces y se ha detenido. Queda la imagen fija.", L"The wallpaper failed several times and was stopped. The still image stays."));
+}
+// Uno que no llega a enseñar su primera imagen: a cada intento seguido se le da más tiempo, y al tercero se deja. Recién encendido el PC va lento y no cuenta.
+static const ULONGLONG kPatience[] = {90000, 180000, 300000};
+static bool Stalled() { if (SignedIn() < 180 || ++H.stalls < (int)std::size(kPatience)) return false; H.stalls = 0; GiveUp(); return true; }
 static LRESULT CALLBACK HostProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     if (m == H.taskbarMsg && m) {          // el Explorador se ha reiniciado
-        Tray(NIM_ADD); if (H.player && !IsWindow(H.player)) { StopPlayer(); H.visible = false; } SetTimer(w, T_CHECK, 1500, nullptr); return 0;      // Windows avisa de esto también al crear la barra y al cambiar la escala: si el fondo sigue vivo, no se toca
+        H.shellAt = GetTickCount64(); Tray(NIM_ADD); if (H.player && !IsWindow(H.player)) { StopPlayer(); H.visible = false; } SetTimer(w, T_CHECK, 1500, nullptr); return 0;      // Windows avisa de esto también al crear la barra y al cambiar la escala: si el fondo sigue vivo, no se toca
     }
     switch (m) {
     case WMA_TRAY:
@@ -288,15 +295,15 @@ static LRESULT CALLBACK HostProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WMA_READY:
         if (DWORD pid = 0; !H.proc || !GetWindowThreadProcessId((HWND)wp, &pid) || pid != GetProcessId(H.proc)) return 0;      // un aviso atrasado de uno que ya se ha cerrado
         SetTimer(w, T_OLD, 700, nullptr);      // el anterior se queda debajo mientras el nuevo termina de aparecer
-        H.player = (HWND)wp; H.starting = false; H.startMs = GetTickCount64() - H.started; if (!H.calm) { H.calm = true; if (double s = SignedIn(); s < 600) Log(L"Al encender: programa abierto a los %.1f s de iniciar sesión y fondo en pantalla a los %.1f s", s - (GetTickCount64() - H.born) / 1000., s), Another(); LowImpact(); SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS); }      // sin gastar, pero que el clic en el icono responda enseguida
-        PostMessageW(H.player, WMA_PAUSE, H.sent = H.visible ? ~H.seen : -1, 0); PostMessageW(H.player, WMA_TUNE, H.hush ? 1 : 2, 0);      // por si los ajustes han cambiado mientras nacía
+        H.player = (HWND)wp; H.starting = false; H.stalls = 0; H.startMs = GetTickCount64() - H.started; if (!H.calm) { H.calm = true; if (double s = SignedIn(); s < 600) Log(L"Al encender: programa abierto a los %.1f s de iniciar sesión y fondo en pantalla a los %.1f s", s - (GetTickCount64() - H.born) / 1000., s), Another(); LowImpact(); SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS); }      // sin gastar, pero que el clic en el icono responda enseguida
+        PostMessageW(H.player, WMA_PAUSE, H.sent = H.visible ? ~H.seen : -1, 0); PostMessageW(H.player, WMA_TUNE, H.hush ? 1 : 2, 1);      // por si los ajustes o la barra de tareas han cambiado mientras nacía
         TrimSoon(); return 0;
     case WMA_NEWS: Tray(NIM_MODIFY, (Tr(L"Hay una versión nueva, la ", L"There is a new version, ") + CfgGet(L"nueva", L"") + Tr(L". Pulsa aquí para actualizar.", L". Click here to update.")).c_str()); return 0;
     case WM_TIMER:
         if (wp == T_CHECK) {
             if (++H.burst < (int)std::size(kBurst)) SetTimer(w, T_CHECK, kBurst[H.burst], nullptr); else KillTimer(w, T_CHECK);
             Evaluate();
-        } else if (wp == T_POLL) { if (H.starting && H.proc && GetTickCount64() - H.started > 90000) { Log(L"El reproductor no arranca: se empieza de nuevo"); StopPlayer(); H.visible = false; } Evaluate(); }
+        } else if (wp == T_POLL) { if (H.starting && H.proc && GetTickCount64() - H.started > kPatience[H.stalls]) { Log(L"El reproductor no arranca en %llu s", kPatience[H.stalls] / 1000); StopPlayer(); H.visible = false; Stalled(); } Evaluate(); }
         else if (wp == T_HOUR) { KillTimer(w, T_HOUR); if (H.manual) SendMessageW(w, WMA_TOGGLE, 0, 0); }
         else if (wp == T_FRONT) { if (!(Foreground() == g_front)) Soon(); }
         else if (wp == T_SLEEP) { StopPlayer(); TrimSoon(); }
@@ -330,7 +337,7 @@ static LRESULT CALLBACK HostProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     // Se conecta, se quita o cambia una pantalla: se vuelve a repartir todo solo. Otros avisos sin cambios reales se ignoran.
     case WM_DISPLAYCHANGE: { auto now = Monitors(); bool same = now.size() == H.mons.size(); for (size_t i = 0; same && i < now.size(); i++) same = now[i].key == H.mons[i].key && EqualRect(&now[i].rc, &H.mons[i].rc) && now[i].hz == H.mons[i].hz;
         if (same) return 0; Log(L"Han cambiado las pantallas"); StopPlayer(); H.visible = false; H.mons = now; H.animated = 0; SetTimer(w, T_SCREENS, 800, nullptr); return 0; }
-    case WM_SETTINGCHANGE: if (lp && CfgInt(L"horario", 0) == 2 && !wcscmp((const wchar_t*)lp, L"ImmersiveColorSet")) PlanDay(); if (wp == SPI_SETWORKAREA) { auto now = Monitors(); if (now.size() == H.mons.size()) for (size_t i = 0; i < now.size(); i++) H.mons[i].work = now[i].work; } break;
+    case WM_SETTINGCHANGE: if (lp && CfgInt(L"horario", 0) == 2 && !wcscmp((const wchar_t*)lp, L"ImmersiveColorSet")) PlanDay(); if (wp == SPI_SETWORKAREA) { auto now = Monitors(); bool moved = false; if (now.size() == H.mons.size()) for (size_t i = 0; i < now.size(); i++) { moved |= now[i].work.bottom != H.mons[i].work.bottom; H.mons[i].work = now[i].work; } if (moved && H.player) PostMessageW(H.player, WMA_TUNE, 0, 1); } break;      // las barras de música se apoyan en la barra de tareas
     case WM_CLOSE: DestroyWindow(w); return 0;
     case WM_ENDSESSION: if (wp) StopPlayer(); return 0;
     case WM_DESTROY:
@@ -341,19 +348,17 @@ static LRESULT CALLBACK HostProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
 }
 
 static void OnPlayerExit() {
-    DWORD code = 0; GetExitCodeProcess(H.proc, &code);
+    DWORD code = 0; GetExitCodeProcess(H.proc, &code); bool never = H.starting;
     CloseHandle(H.proc); H.proc = nullptr; H.player = nullptr; H.starting = false; H.visible = false;
     if (GetTickCount64() - H.started > 60000) H.failures = 0;
     Log(L"El reproductor se cerró solo (código %lu)", code); if (code == EXIT_CARD) { SetTimer(H.wnd, T_CHECK, 1500, nullptr); return; }      // ha cambiado de gráfica: no es un fallo
-    if (H.failures == 2) {      // quizá la gráfica no puede con ese vídeo: se convierte a un formato que entienden todas
+    if (never && code && code != 4 && GetTickCount64() - H.started > 60000 && Stalled()) return;      // 4: aún no hay escritorio, y ese puede tardar lo que quiera
+    if (H.failures == 2 && !(H.shellAt && GetTickCount64() - H.shellAt < 120000)) {      // quizá la gráfica no puede con ese vídeo: se convierte a un formato que entienden todas. Si el que se está cayendo es el Explorador, que se lleva al reproductor por delante, el vídeo no tiene la culpa
         bool any = false; for (auto& m : H.mons) if (auto id = WallpaperFor(m); id.rfind(L"video:", 0) == 0 && CfgIn(L"intentados", id.substr(6)).empty() && !VideoPath(id.substr(6)).empty() && VideoPath(id.substr(6)).find(L".ligero.") == std::wstring::npos) { CfgPut(L"pendiente", id.substr(6), L"1"); any = true; }
         if (any) if (HANDLE h = Launch(L"--optimizar")) CloseHandle(h);
     }
     if (SignedIn() < 180) H.failures = std::min(H.failures, 1);      // recién encendido la gráfica puede no estar lista: se insiste
-    if (++H.failures >= 3) {     // gráfica o archivo con problemas: se queda la imagen fija
-        H.failed = true; KillTimer(H.wnd, T_POLL);
-        Tray(NIM_MODIFY, Tr(L"El fondo ha fallado varias veces y se ha detenido. Queda la imagen fija.", L"The wallpaper failed several times and was stopped. The still image stays."));
-    } else SetTimer(H.wnd, T_CHECK, 1500, nullptr);
+    if (++H.failures >= 3) GiveUp(); else SetTimer(H.wnd, T_CHECK, 1500, nullptr);
 }
 
 int RunHost(HINSTANCE hi) {

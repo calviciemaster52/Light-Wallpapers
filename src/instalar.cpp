@@ -2,6 +2,7 @@
 #include "common.h"
 #include <shellapi.h>
 #include <shlobj_core.h>
+#include <tlhelp32.h>
 
 static const wchar_t kExe[] = L"LightWallpapers.exe", kOld[] = L"LightWallpapers.anterior.exe";
 // En pruebas todo se llama de otra manera: una prueba nunca puede tocar la instalación de verdad.
@@ -23,6 +24,17 @@ static bool Safe() { return Installed() && (!Trial() || OwnData()); }
 static void Shut(const wchar_t* cls) {
     HWND w = FindWindowW(cls, nullptr); DWORD pid = 0; if (!w) return; GetWindowThreadProcessId(w, &pid); if (pid == GetCurrentProcessId()) return;
     HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid); PostMessageW(w, WM_CLOSE, 0, 0); if (h) { WaitForSingleObject(h, 8000); CloseHandle(h); }
+}
+
+// Los que trabajan sin ventana, como el que optimiza vídeos durante minutos, no se enteran de lo anterior: seguirían escribiendo en lo que se está borrando.
+static void StopRest() {
+    HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); PROCESSENTRY32W e{sizeof e}; if (all == INVALID_HANDLE_VALUE) return;
+    DWORD asks = 0; if (HWND w = FindWindowW(CREATOR_CLASS, nullptr)) GetWindowThreadProcessId(w, &asks);      // si el editor sigue abierto es que pregunta si guarda lo que hay a medias: ese no se corta
+    for (BOOL on = Process32FirstW(all, &e); on; on = Process32NextW(all, &e)) {
+        if (e.th32ProcessID == GetCurrentProcessId() || e.th32ProcessID == asks || (_wcsicmp(e.szExeFile, kExe) && _wcsicmp(e.szExeFile, kOld))) continue; HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, e.th32ProcessID); if (!h) continue;
+        wchar_t f[2048]; DWORD n = 2048; if (QueryFullProcessImageNameW(h, 0, f, &n) && (Same(f, InstallDir() + kExe) || Same(f, InstallDir() + kOld)) && TerminateProcess(h, 0)) WaitForSingleObject(h, 3000); CloseHandle(h);      // solo los de esta instalación, no los de una copia portátil
+    }
+    CloseHandle(all);
 }
 
 static std::wstring LinkIn(REFKNOWNFOLDERID id) { auto d = Folder(id); return d.empty() ? d : d + Name() + L".lnk"; }
@@ -61,12 +73,12 @@ static HANDLE Start(const std::wstring& exe, const std::wstring& args, const std
 bool Install(bool desktopIcon, bool startWithPc, bool rightClick) {
     auto dir = InstallDir(), exe = dir + kExe, old = dir + kOld; if (dir.empty() || Installed()) return false;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); SHCreateDirectoryExW(nullptr, dir.substr(0, dir.size() - 1).c_str(), nullptr);
-    bool had = Exists(exe);      // un programa en marcha no se puede borrar, pero sí apartar
-    if (had && !MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {      // el apartado de otra vez sigue en marcha
-        bool on = FindWindowW(HOST_CLASS, nullptr) != nullptr; Shut(HOST_CLASS);
-        if (!MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) { Log(L"Instalar: no se pudo apartar la versión anterior, error %lu", GetLastError()); if (on) if (HANDLE h = Launch(L"--silencio")) CloseHandle(h); return false; }
+    bool had = Exists(exe), ok = PutProgram(ExePath(), exe, old); DWORD why = GetLastError();
+    if (!ok) {
+        bool on = false; if (had && (why == ERROR_ACCESS_DENIED || why == ERROR_SHARING_VIOLATION)) { on = FindWindowW(HOST_CLASS, nullptr) != nullptr; Shut(HOST_CLASS); ok = PutProgram(ExePath(), exe, old); why = GetLastError(); }      // el apartado de otra vez sigue en marcha
+        if (!ok) { Log(L"Instalar: no se pudo copiar el programa, error %lu", why); if (on) if (HANDLE h = Launch(L"--silencio")) CloseHandle(h); if (!had) RemoveDirectoryW(dir.c_str()); return false; }
     }
-    auto link = LinkIn(FOLDERID_Programs); const wchar_t* step = L"copiar el programa"; bool ok = CopyFileW(ExePath().c_str(), exe.c_str(), TRUE) != 0; DWORD why = GetLastError();
+    auto link = LinkIn(FOLDERID_Programs); const wchar_t* step = L"";
     if (ok) { step = L"crear el acceso directo"; ok = PutLink(link, exe, dir); why = GetLastError(); }
     if (ok) { step = L"apuntarlo en Windows"; ok = Register(exe, dir); why = GetLastError(); }
     if (ok) {
@@ -91,7 +103,7 @@ int RunInstalled(const std::wstring& flags) {
 // Dejarlo para el próximo arranque (MOVEFILE_DELAY_UNTIL_REBOOT) pediría permisos de administrador, y borrarlo desde otro proceso exigiría dejar allí otra copia igual.
 static bool Erase(const std::wstring& dir) {
     auto away = Folder(FOLDERID_LocalAppData) + L"Temp\\"; SetCurrentDirectoryW(away.c_str()); bool gone = true;      // la carpeta de trabajo de un programa no se puede quitar
-    for (auto n : {kOld, kExe}) {
+    DeleteFileW((dir + kExe + L".nuevo").c_str()); for (auto n : {kOld, kExe}) {
         auto f = dir + n, to = away + L"LightWallpapers-quitado-" + std::to_wstring(GetCurrentProcessId()) + (n == kOld ? L"b.exe" : L".exe");
         for (int k = 0; k < 15 && Exists(f) && !DeleteFileW(f.c_str()) && !MoveFileExW(f.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING); k++) Sleep(200);      // un antivirus puede tenerlo un instante
         gone &= !Exists(f);
@@ -100,11 +112,22 @@ static bool Erase(const std::wstring& dir) {
     return gone;
 }
 // A la papelera, y solo lo que el programa crea. Windows avisa si algo no cabe en ella.
-static void DropData() {
-    if (!OwnData()) return; auto d = DataDir(); std::wstring from;
-    for (auto n : {L"config.ini", L"registro.txt", L"recuperado.crea", L"bloqueo.jpg", L"fondos", L"galeria", L"temporal", L"herramientas", L"compartir"}) if (Exists(d + n)) { from += d + n; from += L'\0'; }
-    if (!from.empty()) { SHFILEOPSTRUCTW op{}; op.wFunc = FO_DELETE; op.pFrom = from.c_str(); op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING; if (SHFileOperationW(&op) || op.fAnyOperationsAborted) return; }
+static bool DropData() {
+    if (!OwnData()) return false; auto d = DataDir(); std::wstring from; DeleteFileW((d + L"cuenta.dat").c_str()); DeleteFileW((d + L"cuenta.dat.nuevo").c_str());      // la sesión de la galería, del todo: no pinta nada en la papelera
+    for (auto n : {L"config.ini", L"registro.txt", L"recuperado.crea", L"bloqueo.jpg", L"pegado.png", L"config.ini.nuevo", L"fondos", L"galeria", L"temporal", L"herramientas", L"compartir"}) if (Exists(d + n)) { from += d + n; from += L'\0'; }
+    if (!from.empty()) { SHFILEOPSTRUCTW op{}; op.wFunc = FO_DELETE; op.pFrom = from.c_str(); op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING; if (SHFileOperationW(&op) || op.fAnyOperationsAborted) return false; }
     if (!Same(d, InstallDir())) RemoveDirectoryW(d.c_str());
+    return true;
+}
+
+// Si el archivo del fondo de siempre ya no existe, la única copia es la nuestra: antes de borrar la biblioteca se deja en Imágenes, y Windows la usa desde ahí.
+static void KeepOriginal() {
+    auto lib = LibraryDir(), to = Folder(FOLDERID_Pictures); std::map<std::wstring, std::wstring> done; if (to.empty()) return;
+    for (auto& m : Monitors()) {
+        auto p = OriginalFor(m.key); if (_wcsnicmp(p.c_str(), lib.c_str(), lib.size()) || !Exists(p)) continue; auto& n = done[p];
+        if (n.empty()) { auto dot = p.find_last_of(L'.'); auto ext = dot == p.npos || dot < lib.size() ? L"" : p.substr(dot); for (int k = 1; k < 100; k++) { auto f = to + Tr(L"Tu fondo de siempre", L"Your usual wallpaper") + (k > 1 ? L" (" + std::to_wstring(k) + L")" : L"") + ext; if (CopyFileW(p.c_str(), f.c_str(), TRUE)) { n = f; break; } if (GetLastError() != ERROR_FILE_EXISTS) break; } }
+        if (!n.empty()) CfgSet((L"original_" + m.key).c_str(), n); else Log(L"Desinstalar: no se pudo guardar tu fondo de siempre en Imágenes, error %lu", GetLastError());
+    }
 }
 
 int RunUninstall(bool quiet) {
@@ -113,12 +136,13 @@ int RunUninstall(bool quiet) {
         if (MessageBoxW(nullptr, Tr(L"Se quitará Light Wallpapers de este PC y volverá tu fondo de siempre.", L"Light Wallpapers will be removed from this PC and your usual wallpaper comes back."), title.c_str(), MB_OKCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND) != IDOK) return 2;
         wipe = MessageBoxW(nullptr, Tr(L"¿Borrar también los fondos que has añadido y tus ajustes?\nIrán a la papelera. Si eliges «No», se quedan por si vuelves.", L"Also delete the wallpapers you added and your settings?\nThey go to the recycle bin. Choose \"No\" to keep them in case you come back."), title.c_str(), MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES;
     }
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); for (auto c : {HOST_CLASS, PANEL_CLASS, CREATOR_CLASS}) Shut(c);
-    if (!CfgGet(L"actual", L"").empty()) { CfgSet(L"actual", L"original"); CfgSet(L"pantallas", L"0"); RunApply(true); }      // vacío: nunca llegó a poner un fondo, y no se sabe cuál había
-    if (!CfgGet(L"inicio", L"").empty()) SetAutostart(false);      // lo que sea de una copia portátil no se toca
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); for (auto c : {HOST_CLASS, PANEL_CLASS, CREATOR_CLASS}) Shut(c); StopRest();
+    if (!CfgGet(L"actual", L"").empty()) { CfgSet(L"actual", L"original"); CfgSet(L"pantallas", L"0"); if (wipe) KeepOriginal(); RunApply(true); }      // vacío: nunca llegó a poner un fondo, y no se sabe cuál había
+    if (!CfgGet(L"inicio", L"").empty() || StartsHere()) SetAutostart(false);      // lo que sea de una copia portátil no se toca
     if (Same(ContextExe(), ExePath())) SetContextMenu(false);
     SetSaver(false); DropLink(LinkIn(FOLDERID_Programs)); DropLink(LinkIn(FOLDERID_Desktop));
-    if (wipe) DropData();      // lo último: a partir de aquí nada puede volver a escribir ajustes ni registro
-    if (!Erase(InstallDir())) return 1;      // sigue en la lista de Windows, para poder repetirlo
+    auto sorry = [&](const std::wstring& what) { if (!quiet) MessageBoxW(nullptr, what.c_str(), title.c_str(), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND); };
+    if (wipe && !DropData()) sorry(Tr(L"No se han podido borrar todos tus fondos y ajustes: otro programa tiene abierto alguno, o no has querido seguir. Lo que queda está en:\n", L"Some of your wallpapers and settings could not be deleted: another program has one open, or you chose not to go on. What is left is in:\n") + DataDir());      // lo último: a partir de aquí nada puede volver a escribir ajustes ni registro
+    if (!Erase(InstallDir())) { sorry(Tr(L"Windows tiene cogido el programa y no se ha podido quitar del todo. Reinicia el PC y desinstálalo otra vez desde Ajustes > Aplicaciones.", L"Windows is still using the program, so it could not be removed completely. Restart the PC and uninstall it again from Settings > Apps.")); return 1; }      // sigue en la lista de Windows, para poder repetirlo
     RegDeleteKeyW(HKEY_CURRENT_USER, Key().c_str()); return 0;
 }

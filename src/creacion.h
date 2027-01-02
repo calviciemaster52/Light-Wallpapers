@@ -52,7 +52,7 @@ bool ReadCreation(const std::wstring& path, Creation& c);      bool SaveCreation
 std::wstring CreationPath(const std::wstring& name);           inline bool IsCreation(const std::wstring& id) { return id.rfind(L"creado:", 0) == 0; }
 // «Personalizar»: retoques sobre cualquier fondo, sin tocarlo. Se guardan como una creación cuyo fondo (tipo 7) es «el original»: su capa base
 // lleva volteo, zoom, giro, posición, color de alrededor y efectos; las demás son lo que se ponga encima.
-std::wstring TouchPath(const std::wstring& id); bool ReadTouch(const std::wstring& id, Creation& c); void SaveTouch(const std::wstring& id, const Creation& c); bool TouchMoves(const std::wstring& id); Creation NewTouch(); bool Touched(const Creation& c);      // Touched: cambia algo de verdad
+std::wstring TouchPath(const std::wstring& id); bool ReadTouch(const std::wstring& id, Creation& c); bool SaveTouch(const std::wstring& id, const Creation& c); bool TouchMoves(const std::wstring& id); Creation NewTouch(); bool Touched(const Creation& c);      // Touched: cambia algo de verdad
 std::shared_ptr<const std::string> CleanImage(const std::wstring& path);      // copia sin datos ocultos, lista para guardar dentro
 std::shared_ptr<const std::string> PackPixels(const void* bgra, unsigned w, unsigned h);      // una máscara pintada, en PNG
 std::wstring ClockText(int style, bool sample); std::wstring Fill(const std::wstring& text, bool sample); bool EverySecond(const std::wstring& text);      // EverySecond: lleva algún dato que cambia a cada segundo; Fill: cambia {hora}, {fecha}... por su valor

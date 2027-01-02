@@ -100,6 +100,8 @@ static void SeekOrder(const OrderDef& o) {
     case OR_STILL: WhyStill(); break;
     case OR_SILENT: WhySilent(); break;
     case OR_GUIDES: OpenSeek(true); break;
+    case OR_HINTS: Hints(); break;
+    case OR_SIZE: GrowBy(1); break;
     case OR_HOME: GoPage(PAGE_HOME); break;
     case OR_GALLERY: GoPage(PAGE_GALLERY); break;
     case OR_SCREENS: GoPage(PAGE_SCREENS); break;

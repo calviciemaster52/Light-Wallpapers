@@ -7,3 +7,4 @@
 *.mesh binary
 # Se baja suelto desde GitHub: se guarda ya con los retornos de Windows, que sin ellos no funciona
 recursos/crear-clave.cmd -text
+*.sh text eol=lf

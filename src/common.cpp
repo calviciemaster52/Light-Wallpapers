@@ -2,6 +2,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <algorithm>
+#include <atomic>
 #include <set>
 #include <shlobj_core.h>
 
@@ -33,6 +34,19 @@ bool Trial() { static bool on = GetEnvironmentVariableW(L"FONDO_PRUEBA", nullptr
 bool Tracing() { static bool on = GetEnvironmentVariableW(L"FONDO_TRAZA", nullptr, 0) > 0; return on; }
 bool Exists(const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
+// Un config.ini hecho a mano en el Bloc de notas no es UTF-16, y ahí Windows guarda «?» en vez de cada letra que no cabe en la página de códigos: los
+// fondos con ese nombre dejarían de encontrarse. Se pasa a UTF-16 una vez, en un archivo aparte que lo sustituye entero; si no se puede, se queda como está.
+static void CfgUnicode(const std::wstring& f) {
+    HANDLE one = CreateMutexW(nullptr, FALSE, L"Local\\LightWallpapersAjustes"); if (one) WaitForSingleObject(one, 3000); std::string b; DWORD n = 0; LARGE_INTEGER z{}; bool ok = false;      // dos procesos a la vez: el segundo ya lo encuentra hecho
+    if (HANDLE h = CreateFileW(f.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); h != INVALID_HANDLE_VALUE) { if (GetFileSizeEx(h, &z) && z.QuadPart && z.QuadPart < 4 << 20) { b.resize(size_t(z.QuadPart)); ok = ReadFile(h, b.data(), DWORD(b.size()), &n, nullptr) && n == b.size(); } CloseHandle(h); }
+    if (ok && b.find_first_not_of('\0') == b.npos) b = "[fondo]\r\n";      // todo ceros: así lo deja un corte de luz al guardar. Sin esto seguiría siendo «de otro formato» para siempre
+    if (ok && b.rfind("\xFF\xFE", 0) && b.find('\0') == b.npos) {
+        if (!b.rfind("\xEF\xBB\xBF", 0)) b.erase(0, 3); std::wstring w; for (UINT cp : {UINT(CP_UTF8), UINT(CP_ACP)}) if (int k = MultiByteToWideChar(cp, cp == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0, b.data(), int(b.size()), nullptr, 0)) { w.resize(k); MultiByteToWideChar(cp, 0, b.data(), int(b.size()), w.data(), k); break; }
+        auto t = f + L".nuevo"; HANDLE h = w.empty() && !b.empty() ? INVALID_HANDLE_VALUE : CreateFileW(t.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        if (h != INVALID_HANDLE_VALUE) { w.insert(0, 1, L'\xFEFF'); DWORD size = DWORD(w.size() * 2); ok = WriteFile(h, w.data(), size, &n, nullptr) && n == size && FlushFileBuffers(h); CloseHandle(h); if (!ok || !MoveFileExW(t.c_str(), f.c_str(), MOVEFILE_REPLACE_EXISTING)) DeleteFileW(t.c_str()); }
+    }
+    if (one) { ReleaseMutex(one); CloseHandle(one); }
+}
 static const std::wstring& CfgPath() {
     static std::wstring p = [] {
         auto f = DataDir() + L"config.ini";
@@ -40,7 +54,7 @@ static const std::wstring& CfgPath() {
         WIN32_FILE_ATTRIBUTE_DATA a{}; if (!GetFileAttributesExW(f.c_str(), GetFileExInfoStandard, &a) || !(a.nFileSizeLow | a.nFileSizeHigh)) {      // también si está vacío: así lo crea quien lo lleva en un USB
             HANDLE h = CreateFileW(f.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, 0, nullptr); LARGE_INTEGER z{};
             if (h != INVALID_HANDLE_VALUE) { if (GetFileSizeEx(h, &z) && !z.QuadPart) { const wchar_t head[] = L"\xFEFF[fondo]\r\n"; DWORD n; WriteFile(h, head, sizeof(head) - 2, &n, nullptr); } CloseHandle(h); }
-        }
+        } else CfgUnicode(f);
         return f;
     }();
     return p;
@@ -48,7 +62,7 @@ static const std::wstring& CfgPath() {
 // Windows relee el archivo entero en cada consulta. Aquí se guarda ya leído y solo se vuelve a leer si ha cambiado, lo haya cambiado quien lo
 // haya cambiado: lo comparten varios procesos. Escribir lo sigue haciendo Windows, que se ocupa de que nadie lea a medias.
 struct Part { std::vector<std::pair<std::wstring, std::wstring>> list; std::map<std::wstring, size_t> at; };
-static struct { SRWLOCK lock = SRWLOCK_INIT; std::map<std::wstring, Part> parts; ULONGLONG stamp = 0, size = 0, seen = 0; bool good = false, foreign = false, young = false; } Ini;
+static struct { SRWLOCK lock = SRWLOCK_INIT; std::map<std::wstring, Part> parts; ULONGLONG stamp = 0, size = 0, seen = 0; bool good = false, foreign = false, young = false, had = false, stuck = false; } Ini;
 bool CfgOften = false;      // en las ventanas, que preguntan cientos de veces por repintado: se mira si ha cambiado como mucho cada 15 ms
 static std::wstring Low(std::wstring s) { CharLowerBuffW(s.data(), (DWORD)s.size()); return s; }
 static bool IniStamp(ULONGLONG& t, ULONGLONG& z) { WIN32_FILE_ATTRIBUTE_DATA a; if (!GetFileAttributesExW(CfgPath().c_str(), GetFileExInfoStandard, &a)) return false; t = (ULONGLONG(a.ftLastWriteTime.dwHighDateTime) << 32) | a.ftLastWriteTime.dwLowDateTime; z = (ULONGLONG(a.nFileSizeHigh) << 32) | a.nFileSizeLow; return true; }
@@ -57,17 +71,20 @@ static bool Coarse(ULONGLONG t) { if (t % 20000000) return false; FILETIME n; Ge
 // La hora de un archivo avanza a saltos de hasta 16 ms: si se leyó recién escrito, otro cambio del mismo tamaño pudo llevar la misma hora. Esa lectura no vale como definitiva.
 static bool Young(ULONGLONG t) { FILETIME n; GetSystemTimeAsFileTime(&n); ULONGLONG now = (ULONGLONG(n.dwHighDateTime) << 32) | n.dwLowDateTime; return (now > t ? now - t : t - now) < 1000000; }
 static void IniRead() {      // con el candado puesto
-    for (int k = 0; k < 40; k++) {      // otro proceso puede estar guardando justo ahora: se repite hasta verlo entero
-        if (k) Sleep(5); ULONGLONG t = 0, z = 0, t2 = 0, z2 = 0; if (!IniStamp(t, z) || z > 16 << 20) continue; bool young = Young(t); HANDLE f = CreateFileW(CfgPath().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (f == INVALID_HANDLE_VALUE) continue;
-        std::vector<wchar_t> b(size_t(z / 2)); DWORD n = 0; bool ok = b.empty() || (ReadFile(f, b.data(), DWORD(b.size() * 2), &n, nullptr) && n == b.size() * 2); CloseHandle(f); if (!ok || !IniStamp(t2, z2) || t2 != t || z2 != z) continue;
-        Ini.parts.clear(); Ini.stamp = t; Ini.size = z; Ini.young = young; Ini.good = true; Ini.foreign = !b.empty() && b[0] != 0xFEFF; if (Ini.foreign) return; Part* now = nullptr; auto trim = [](const wchar_t* p, const wchar_t* e) { while (p < e && (*p == L' ' || *p == L'\t')) p++; while (e > p && (e[-1] == L' ' || e[-1] == L'\t')) e--; return std::wstring(p, e); };
+    // Un antivirus o una copia de seguridad pueden tenerlo cogido más de un instante. Tomarlo por vacío sería peor que esperar: lo que se guardase después pisaría la lista de favoritos o el fondo de siempre.
+    auto since = GetTickCount64(); bool held = false; auto taken = [](DWORD why) { return why == ERROR_SHARING_VIOLATION || why == ERROR_LOCK_VIOLATION; };
+    for (int k = 0; held ? !Ini.stuck && GetTickCount64() - since < (Ini.had ? 2000 : 10000) : k < 40; k++) {      // otro proceso puede estar guardando justo ahora: se repite hasta verlo entero
+        if (k) Sleep(5); held = false; ULONGLONG t = 0, z = 0, t2 = 0, z2 = 0; if (!IniStamp(t, z) || z > 16 << 20) continue; bool young = Young(t); HANDLE f = CreateFileW(CfgPath().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (f == INVALID_HANDLE_VALUE) { if ((held = taken(GetLastError()))) k = 0; continue; }
+        std::vector<wchar_t> b(size_t(z / 2)); DWORD n = 0; bool ok = b.empty() || (ReadFile(f, b.data(), DWORD(b.size() * 2), &n, nullptr) && n == b.size() * 2); if (!ok && (held = taken(GetLastError()))) k = 0; CloseHandle(f); if (!ok || !IniStamp(t2, z2) || t2 != t || z2 != z) continue;
+        Ini.parts.clear(); Ini.stamp = t; Ini.size = z; Ini.young = young; Ini.good = Ini.had = true; Ini.stuck = false; Ini.foreign = !b.empty() && b[0] != 0xFEFF; if (Ini.foreign) return; Part* now = nullptr; auto trim = [](const wchar_t* p, const wchar_t* e) { while (p < e && (*p == L' ' || *p == L'\t')) p++; while (e > p && (e[-1] == L' ' || e[-1] == L'\t')) e--; return std::wstring(p, e); };
         for (size_t i = 1; i < b.size();) {
             size_t e = i; while (e < b.size() && b[e] != L'\n' && b[e] != L'\r') e++; auto l = trim(b.data() + i, b.data() + e); i = e + 1; if (l.empty() || l[0] == L';') continue; if (l[0] == L'[') { auto c = l.find(L']'); now = &Ini.parts[Low(l.substr(1, (c == l.npos ? l.size() : c) - 1))]; continue; }
             auto q = l.find(L'='); if (!now || q == l.npos) continue; auto key = trim(l.data(), l.data() + q), v = trim(l.data() + q + 1, l.data() + l.size()); if (v.size() > 1 && (v[0] == L'"' || v[0] == L'\'') && v.back() == v[0]) v = v.substr(1, v.size() - 2); if (now->at.emplace(Low(key), now->list.size()).second) now->list.push_back({key, v});
         }
         return;
     }
-    Ini.good = false; Ini.foreign = true;      // no hay manera: que lo lea Windows
+    Ini.good = false; Ini.stuck = held; if (held && Ini.had) return;      // sigue cogido: vale lo último que se leyó, y se vuelve a mirar en cada consulta, ya sin esperar
+    Ini.foreign = true; Ini.had = false;      // no hay manera: que lo lea Windows
 }
 // Falso si el archivo lo ha escrito otro programa en otro formato, y entonces se pregunta a Windows.
 template <class F> static bool IniAsk(F f) {
@@ -78,7 +95,14 @@ static bool IniGet(const wchar_t* sec, const std::wstring& k, std::wstring& v) {
     bool has = false; auto look = [&](auto& parts) { auto p = parts.find(Low(sec)); if (p == parts.end()) return; auto a = p->second.at.find(Low(k)); if (a != p->second.at.end()) { v = p->second.list[a->second].second; has = true; } };
     if (IniAsk(look)) return has; wchar_t b[2048]; GetPrivateProfileStringW(sec, k.c_str(), L"\x1", b, 2048, CfgPath().c_str()); if (b[0] == 1) return false; v = b; return true;
 }
-static void IniPut(const wchar_t* sec, const wchar_t* k, const wchar_t* v) { std::wstring one; if (v) { one = v; for (auto& c : one) if (c < 32 || (c > 126 && c < 160) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)) c = L' '; v = one.c_str(); } AcquireSRWLockExclusive(&Ini.lock); WritePrivateProfileStringW(sec, k, v, CfgPath().c_str()); Ini.good = false; ReleaseSRWLockExclusive(&Ini.lock); }
+static void IniPut(const wchar_t* sec, const wchar_t* k, const wchar_t* v) { std::wstring one; if (v) { one = v; for (auto& c : one) if (c < 32 || (c > 126 && c < 160) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)) c = L' '; v = one.c_str(); } 
+    static std::atomic<bool> stuck{false};      // un antivirus o una copia de seguridad pueden tenerlo cogido un instante: se insiste, pero si no hay manera no se para la ventana en cada ajuste
+    for (int i = 0;; i++) {
+        AcquireSRWLockExclusive(&Ini.lock); bool ok = WritePrivateProfileStringW(sec, k, v, CfgPath().c_str()) != 0; DWORD why = GetLastError(); Ini.good = false; ReleaseSRWLockExclusive(&Ini.lock);
+        if (ok) { stuck = false; return; } if (i < 80 && !stuck && (why == ERROR_SHARING_VIOLATION || why == ERROR_LOCK_VIOLATION)) { Sleep(25); continue; }
+        if (v && !stuck.exchange(true)) Log(L"No se pudieron guardar los ajustes, error %lu", why); return;
+    }
+}
 std::wstring CfgGet(const wchar_t* k, const wchar_t* def) { std::wstring v; return IniGet(L"fondo", k, v) ? v : def; }
 std::wstring CfgIn(const wchar_t* sec, const std::wstring& k) { std::wstring v; IniGet(sec, k, v); return v; }
 void CfgPut(const wchar_t* sec, const std::wstring& k, const wchar_t* v) { IniPut(sec, k.c_str(), v); }
@@ -185,9 +209,19 @@ bool Reserved(const std::wstring& name) { auto n = Low(name.substr(0, name.find(
 std::string Utf8(const std::wstring& s) { std::string r(WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0, nullptr, nullptr), 0); WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), r.data(), (int)r.size(), nullptr, nullptr); return r; }
 std::wstring Wide(const std::string& s) { std::wstring r(MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0), 0); MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), r.data(), (int)r.size()); return r; }
 
+// Cambia un programa por otro. El nuevo se copia al lado, se vuelca al disco y se comprueba antes de tocar nada: un corte de luz deja uno de los dos, y entero.
+// Uno en marcha no se puede borrar, pero sí apartar: queda en «old». Si no sale bien, el de antes vuelve a su sitio y GetLastError dice por qué.
+bool PutProgram(const std::wstring& from, const std::wstring& to, const std::wstring& old) {
+    auto half = to + L".nuevo"; WIN32_FILE_ATTRIBUTE_DATA a{}; LARGE_INTEGER z{}; SetFileAttributesW(half.c_str(), FILE_ATTRIBUTE_NORMAL); bool ok = GetFileAttributesExW(from.c_str(), GetFileExInfoStandard, &a) && CopyFileW(from.c_str(), half.c_str(), FALSE) && SetFileAttributesW(half.c_str(), FILE_ATTRIBUTE_NORMAL);      // uno de solo lectura no se dejaría volcar ahora ni cambiar la próxima vez
+    DWORD why = ok ? 0 : GetLastError(); auto held = [&] { why = GetLastError(); return why == ERROR_SHARING_VIOLATION || why == ERROR_ACCESS_DENIED; };
+    for (int k = 0; ok; k++) { HANDLE h = CreateFileW(half.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr); if (h == INVALID_HANDLE_VALUE) { if (held() && k < 25) { Sleep(200); continue; } ok = false; break; } ok = FlushFileBuffers(h) && GetFileSizeEx(h, &z); if (!ok) why = GetLastError(); else if (z.HighPart != (LONG)a.nFileSizeHigh || z.LowPart != a.nFileSizeLow) { ok = false; why = ERROR_FILE_CORRUPT; } CloseHandle(h); break; }      // el antivirus mira cada programa recién copiado
+    bool had = ok && Exists(to); if (had && !MoveFileExW(to.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) { why = GetLastError(); ok = had = false; }
+    for (int k = 0; ok && !MoveFileExW(half.c_str(), to.c_str(), 0); k++) if (held() && k < 25) Sleep(200); else ok = false;
+    if (!ok) { DeleteFileW(half.c_str()); if (had) MoveFileExW(old.c_str(), to.c_str(), 0); SetLastError(why); } return ok;
+}
 HANDLE Launch(const std::wstring& args, DWORD flags) {
-    std::wstring cmd = L"\"" + ExePath() + L"\" " + args; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(ExePath().c_str(), cmd.data(), nullptr, nullptr, FALSE, flags, nullptr, nullptr, &si, &pi)) return nullptr;
+    std::wstring cmd = L"\"" + ExePath() + L"\" " + args; STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; wchar_t dir[MAX_PATH]; bool sys = GetSystemDirectoryW(dir, MAX_PATH) != 0;      // sin heredar la carpeta de trabajo: la tendría cogida mientras siga en marcha
+    if (!CreateProcessW(ExePath().c_str(), cmd.data(), nullptr, nullptr, FALSE, flags, nullptr, sys ? dir : nullptr, &si, &pi)) return nullptr;
     CloseHandle(pi.hThread); return pi.hProcess;
 }
 

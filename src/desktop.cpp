@@ -45,14 +45,28 @@ static std::wstring OriginalCopy(const std::wstring& p, const std::wstring& key)
     auto n = p.substr(p.find_last_of(L'\\') + 1); auto d = n.find_last_of(L'.');
     return LibraryDir() + L"_original" + key + (d == n.npos ? L"" : n.substr(d));
 }
+// Una imagen de la biblioteca, de esta o de la de otra copia del programa, es la que ponemos nosotros: nunca es el fondo de siempre.
+static bool Ours(const std::wstring& p) {
+    auto d = p.substr(0, p.find_last_of(L'\\') + 1); if (!_wcsicmp(d.c_str(), LibraryDir().c_str())) return true;
+    return d.size() > 8 && !_wcsicmp(d.c_str() + d.size() - 8, L"\\fondos\\") && Exists(d.substr(0, d.size() - 7) + L"config.ini");
+}
+// El de verdad: si Windows enseña una imagen nuestra (se han perdido los ajustes, o la puso otra copia del programa), el que esa biblioteca tenía guardado. Vacío si no se sabe.
+static std::wstring Genuine(const std::wstring& p, const std::wstring& key) {
+    if (p.empty() || !Ours(p)) return p; auto cut = p.find_last_of(L'\\') + 1; auto d = p.substr(0, cut); if (!p.compare(cut, 9, L"_original")) return p;
+    for (auto& k : {key, std::wstring()}) {
+        wchar_t b[2048]; GetPrivateProfileStringW(L"fondo", (L"original" + k).c_str(), L"", b, 2048, (d.substr(0, d.size() - 7) + L"config.ini").c_str()); if (*b && !Ours(b) && Exists(b)) return b;
+        WIN32_FIND_DATAW f; if (HANDLE h = FindFirstFileW((d + L"_original" + k + L".*").c_str(), &f); h != INVALID_HANDLE_VALUE) { FindClose(h); return d + f.cFileName; }
+    }
+    return L"";
+}
 // El primer día se recuerda el fondo que había, también si era distinto en cada pantalla, y se guarda una copia para poder volver siempre.
 void RememberOriginal() {
     CreateDirectoryW(LibraryDir().c_str(), nullptr);
     auto keep = [](const std::wstring& p, const std::wstring& key) { if (!p.empty() && Exists(p)) CopyFileW(p.c_str(), OriginalCopy(p, key).c_str(), TRUE); };
     if (CfgGet(L"actual", L"").empty()) {
         Com<IDesktopWallpaper> w; if (!Wallpaper(w)) return;
-        auto same = Current(w, nullptr); CfgSet(L"original", same);
-        if (same.empty()) for (auto& m : Monitors()) if (auto p = Current(w, m.device.c_str()); !p.empty()) { CfgSet((L"original_" + m.key).c_str(), p); keep(p, L"_" + m.key); }
+        auto same = Current(w, nullptr), all = Genuine(same, L""); CfgSet(L"original", all);
+        if (same.empty() || same != all) for (auto& m : Monitors()) if (auto p = Genuine(same.empty() ? Current(w, m.device.c_str()) : same, L"_" + m.key); !p.empty() && p != all) { CfgSet((L"original_" + m.key).c_str(), p); keep(p, L"_" + m.key); }
     }
     keep(CfgGet(L"original", L""), L"");
 }
@@ -230,6 +244,12 @@ void SetAutostart(bool on) {
 static std::wstring RunExe() { wchar_t b[2048] = L""; DWORD n = sizeof b; RegGetValueW(HKEY_CURRENT_USER, kRun, kValue, RRF_RT_REG_SZ, nullptr, b, &n); std::wstring s = b; if (s.empty() || s[0] != L'"') return s; return s.substr(1, s.find(L'"', 1) - 1); }
 static bool Mine(const std::wstring& exe) { return !_wcsicmp(exe.c_str(), ExePath().c_str()); }
 bool StaleAutostart() { auto was = CfgGet(L"inicio", L""); if (Listed()) { auto run = RunExe(); return Mine(run) ? was != L"lista" : !Exists(run); } return !was.empty() && was != L"lista" && !Mine(was) && !Exists(was); }
+// ¿Lo que se abre al iniciar sesión es esta misma copia? Lo dice Windows, aunque se hayan perdido los ajustes.
+bool StartsHere() {
+    if (!Trial() && Mine(RunExe())) return true; Com<ITaskFolder> f; Com<IRegisteredTask> t; Com<ITaskDefinition> d; Com<IActionCollection> c; Com<IAction> a; Com<IExecAction> e; BSTR p = nullptr;
+    if (!Tasks(f) || FAILED(f->GetTask(Text_(TaskName()), t.put())) || FAILED(t->get_Definition(d.put())) || FAILED(d->get_Actions(c.put())) || FAILED(c->get_Item(1, a.put())) || FAILED(a->QueryInterface(IID_PPV_ARGS(e.put()))) || FAILED(e->get_Path(&p)) || !p) return false;
+    bool mine = Mine(p); SysFreeString(p); return mine;
+}
 int RunFix() { LowImpact(); if (Autostart()) SetAutostart(true); else CfgSet(L"inicio", L""); return 0; }
 static bool HasRare();
 // Si se ha movido el programa de carpeta, lo demás sigue funcionando.
@@ -247,17 +267,24 @@ static const wchar_t* const kRare[] = {L".mkv", L".webm", L".flv", L".f4v", L".v
 static bool HasRare() { HKEY k; if (RegOpenKeyExW(HKEY_CURRENT_USER, (L"Software\\Classes\\" + std::wstring(Trial() ? L"LightWallpapersPrueba.Fondo" : L"LightWallpapers.Fondo")).c_str(), 0, KEY_READ, &k)) return false; RegCloseKey(k); return true; }
 std::wstring ContextExe() { wchar_t b[1024] = L""; DWORD n = sizeof b; RegGetValueW(HKEY_CURRENT_USER, (kFiles + L"video" + Verb()).c_str(), L"Icon", RRF_RT_REG_SZ, nullptr, b, &n); return b; }      // a qué copia del programa lleva el menú
 bool ContextMenu() { HKEY k; if (RegOpenKeyExW(HKEY_CURRENT_USER, (kFiles + L"video" + Verb()).c_str(), 0, KEY_READ, &k)) return false; RegCloseKey(k); return true; }
+// Las claves que se crearon para colgar algo de ellas, y las de encima, si se han quedado sin nada dentro. Las que usa otro programa no se tocan.
+static void DropEmpty(std::wstring k, int levels) {
+    for (; levels--; k.resize(k.find_last_of(L'\\'))) {
+        HKEY h; DWORD keys = 1, vals = 1; if (RegOpenKeyExW(HKEY_CURRENT_USER, k.c_str(), 0, KEY_READ, &h)) continue;
+        if (RegQueryInfoKeyW(h, nullptr, nullptr, nullptr, &keys, nullptr, nullptr, &vals, nullptr, nullptr, nullptr, nullptr)) keys = 1; RegCloseKey(h); if (keys || vals || RegDeleteKeyW(HKEY_CURRENT_USER, k.c_str())) return;
+    }
+}
 void SetContextMenu(bool on) {
     std::vector<std::wstring> all{L"video", L"image"}; for (auto e : kRare) { wchar_t t[32] = L""; DWORD n = sizeof t; RegGetValueW(HKEY_CLASSES_ROOT, e, L"PerceivedType", RRF_RT_REG_SZ, nullptr, t, &n); if (!on || (_wcsicmp(t, L"video") && _wcsicmp(t, L"image"))) all.push_back(e); }
     for (auto& a : all) {
-        auto k = kFiles + a + Verb(); if (!on) { RegDeleteTreeW(HKEY_CURRENT_USER, k.c_str()); continue; }
+        auto k = kFiles + a + Verb(); if (!on) { RegDeleteTreeW(HKEY_CURRENT_USER, k.c_str()); DropEmpty(kFiles + a + L"\\shell", 3); continue; }
         auto put = [&](const std::wstring& key, const wchar_t* name, const std::wstring& v) { RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), name, REG_SZ, v.c_str(), DWORD((v.size() + 1) * 2)); };
         put(k, nullptr, Tr(L"Poner como fondo animado", L"Set as animated wallpaper")); put(k, L"Icon", ExePath()); put(k + L"\\command", nullptr, L"\"" + ExePath() + L"\" --anadir \"%1\"");
     }
     // Windows 11 esconde ese menú en «Mostrar más opciones». En el primero sí sale «Abrir con», así que el programa se ofrece también ahí. No cambia con qué se abre cada archivo.
     std::wstring cls = L"Software\\Classes\\", id = Trial() ? L"LightWallpapersPrueba.Fondo" : L"LightWallpapers.Fondo"; auto set = [](const std::wstring& key, const wchar_t* name, const std::wstring& v) { RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), name, REG_SZ, v.c_str(), DWORD((v.size() + 1) * 2)); };
     if (on) { set(cls + id, nullptr, Tr(L"Fondo animado", L"Animated wallpaper")); set(cls + id + L"\\Application", L"ApplicationName", Tr(L"Light Wallpapers (poner de fondo)", L"Light Wallpapers (set as wallpaper)")); set(cls + id + L"\\Application", L"ApplicationIcon", ExePath() + L",0"); set(cls + id + L"\\shell\\open\\command", nullptr, L"\"" + ExePath() + L"\" --anadir \"%1\""); } else RegDeleteTreeW(HKEY_CURRENT_USER, (cls + id).c_str());
-    std::vector<const wchar_t*> ext(std::begin(kUsual), std::end(kUsual)); ext.insert(ext.end(), std::begin(kRare), std::end(kRare)); for (auto e : ext) { auto k = cls + e + L"\\OpenWithProgids"; if (on) set(k, id.c_str(), L""); else RegDeleteKeyValueW(HKEY_CURRENT_USER, k.c_str(), id.c_str()); }
+    std::vector<const wchar_t*> ext(std::begin(kUsual), std::end(kUsual)); ext.insert(ext.end(), std::begin(kRare), std::end(kRare)); for (auto e : ext) { auto k = cls + e + L"\\OpenWithProgids"; if (on) set(k, id.c_str(), L""); else { RegDeleteKeyValueW(HKEY_CURRENT_USER, k.c_str(), id.c_str()); DropEmpty(k, 2); } }
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
 }
 

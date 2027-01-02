@@ -147,7 +147,7 @@ struct Renderer {
     // vídeo
     Com<IMFDXGIDeviceManager> mgr; Com<IMFSourceReader> reader; Com<IMFSample> held; std::unique_ptr<Reel> reel; std::wstring film; bool plainRead = false;
     UINT visW = 0, visH = 0, offX = 0, offY = 0; double fps = 30; int stride = 1;
-    bool soft = false, primed = false; int turn = 0; bool hdr = false; Com<ID3D11Texture2D> upload; UINT frameSlice = 0;
+    bool soft = false, primed = false, lone = false; int turn = 0, seen = 0; bool hdr = false; Com<ID3D11Texture2D> upload; std::vector<BYTE> even; UINT frameSlice = 0;
     ID3D11Texture2D* srvTex = nullptr; std::vector<Com<ID3D11ShaderResourceView>> srvs; UINT texW = 0, texH = 0;
 
     bool Device() {
@@ -265,7 +265,7 @@ struct Renderer {
         if (auto e = path.substr(path.find_last_of(L'.')); _wcsicmp(e.c_str(), L".mp4") && _wcsicmp(e.c_str(), L".mov") && _wcsicmp(e.c_str(), L".m4v")) {
             // WebM y MKV no dicen bien su cadencia: se mide con las marcas de tiempo de las primeras imágenes.
             Com<IMFSample> f; LONGLONG t0 = 0, t1 = 0; int n = 0; for (int i = 0; i < 13 && NextSample(f); i++) { if (!i) t0 = at; else if (at > t1) { t1 = at; n = i; } else break; } if (n > 3 && t1 > t0) { double v = n * 1e7 / (t1 - t0), w = std::round(v); fps = std::abs(v - w) < .25 ? w : v; if (Tracing()) Log(L"cadencia medida: %.2f", fps); }
-            PROPVARIANT p; PropVariantInit(&p); p.vt = VT_I8; p.hVal.QuadPart = 0; f.reset(); TRY(reader->SetCurrentPosition(GUID_NULL, p));
+            PROPVARIANT p; PropVariantInit(&p); p.vt = VT_I8; p.hVal.QuadPart = 0; f.reset(); seen = 0; TRY(reader->SetCurrentPosition(GUID_NULL, p));
         }
         PROPVARIANT pv; PropVariantInit(&pv); if (SUCCEEDED(reader->GetPresentationAttribute((DWORD)MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &pv))) length = pv.uhVal.QuadPart / 1e7;
         return Linear();
@@ -356,7 +356,7 @@ struct Renderer {
     bool Resting() { POINT p; return !G.mouse || !GetCursorPos(&p) || (std::abs(p.x - mx) < .6 && std::abs(p.y - my) < .6 && mz > .995); }      // el ratón está parado y la imagen ya le ha alcanzado
     bool Chasing() { if (Resting()) return false; if (top && top->Chasing()) return true; if (made) for (auto& p : plan) if (p.mouse) return true; return false; }      // algo sigue al ratón y el ratón se mueve: entonces cada imagen se prepara en el último momento
     double Calm(bool* watch = nullptr) {      // watch: hay algo pendiente del ratón
-        if (live && G.style && G.link.heard.show > 0) return 0; if ((!made && !(isPicture && !lively)) || isVideo || (top && top->Calm() <= 0)) return 0; if (top) for (size_t i = 1; i < top->plan.size(); i++) if (top->plan[i].mouse) { if (watch && !Resting()) return 0; if (watch) *watch = true; } bool sound = G.link.heard.show > 0; double left = 3600; SYSTEMTIME t; GetLocalTime(&t); for (size_t i = 0; i < plan.size(); i++) { auto& p = plan[i]; if (p.still || made->layers[i].v[V_SHOW] < .5f) continue; if (p.moves && shop && !p.truly) { left = std::min(left, shop->Rest()); if (left <= 0) return 0; } else if (p.moves) return 0; if (p.sounds && sound) return 0; if (p.mouse) { if (!(watch ? Resting() : true)) return 0; if (watch) *watch = true; } if (!p.clock) continue; left = std::min(left, p.seconds ? 1.001 - t.wMilliseconds / 1000. : 60.01 - t.wSecond - t.wMilliseconds / 1000.); } if (top) left = std::min(left, top->Calm()); return left;
+        if (live && G.style && G.link.heard.show > 0) return 0; if (isVideo ? !lone || (live && SoundState() > 1) : !made && !(isPicture && !lively)) return 0; if (top && top->Calm() <= 0) return 0; if (top) for (size_t i = 1; i < top->plan.size(); i++) if (top->plan[i].mouse) { if (watch && !Resting()) return 0; if (watch) *watch = true; } bool sound = G.link.heard.show > 0; double left = 3600; SYSTEMTIME t; GetLocalTime(&t); for (size_t i = 0; i < plan.size(); i++) { auto& p = plan[i]; if (p.still || (!i && lone) || made->layers[i].v[V_SHOW] < .5f) continue; if (p.moves && shop && !p.truly) { left = std::min(left, shop->Rest()); if (left <= 0) return 0; } else if (p.moves) return 0; if (p.sounds && sound) return 0; if (p.mouse) { if (!(watch ? Resting() : true)) return 0; if (watch) *watch = true; } if (!p.clock) continue; left = std::min(left, p.seconds ? 1.001 - t.wMilliseconds / 1000. : 60.01 - t.wSecond - t.wMilliseconds / 1000.); } if (top) left = std::min(left, top->Calm()); return left;
     }
     bool LoadMade(std::shared_ptr<const Creation> c, const std::vector<Surface>& to) {
         made = std::move(c); if (!made || made->layers.empty()) return false; if (!to.empty() && to[0].ch) { shortSide = 0; for (auto& o : to) shortSide = std::max(shortSide, std::max(double(o.ch), o.cw * .5625)); } if (!Tools()) return false; auto& b = made->layers[0]; isVideo = false;
@@ -625,8 +625,9 @@ struct Renderer {
             TRY(reader->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nullptr, &fl, &ts, out.put()));
             if (fl & MF_SOURCE_READERF_ERROR) return false;
             if (fl & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) TRY(ReadFormat());
-            if (out) { at = ts; return true; }
+            if (out) { at = ts; seen++; return true; }
             if (fl & MF_SOURCE_READERF_ENDOFSTREAM) {
+                if (std::exchange(seen, 0) == 1 && held) { lone = true; out = held; return true; }      // de principio a fin solo hay una imagen: se queda esa y no se vuelve a leer
                 if (++rewinds > 2) return false;
                 PROPVARIANT p; PropVariantInit(&p); p.vt = VT_I8; p.hVal.QuadPart = 0;
                 TRY(reader->SetCurrentPosition(GUID_NULL, p));
@@ -635,6 +636,13 @@ struct Renderer {
         return false;
     }
 
+    // La textura de la gráfica solo admite medidas pares: con una impar, la imagen se pasa a un hueco par repitiendo la última línea o columna, que al dibujar queda fuera.
+    // El color va detrás de la última línea, salvo que el tamaño diga que se ha dejado sitio para una más.
+    static bool Evened(const BYTE* p, size_t pitch, size_t have, UINT w, UINT h, std::vector<BYTE>& to) {
+        size_t W = (w + 1) & ~1u, H = (h + 1) & ~1u, start = pitch * (have == pitch * (H + H / 2) ? H : h), rows = pitch && have > start ? std::min(H / 2, (have - start) / pitch) : 0, wide = std::min(W, pitch & ~size_t(1)); if (!w || !h || pitch < w || !rows || !wide) return false;
+        to.resize(W * (H + H / 2)); auto d = to.data(); for (size_t y = 0; y < H; y++, d += W) { memcpy(d, p + pitch * std::min<size_t>(y, h - 1), w); if (W > w) d[w] = d[w - 1]; }
+        for (size_t y = 0; y < H / 2; y++, d += W) { memcpy(d, p + start + pitch * std::min(y, rows - 1), wide); if (wide < W) { d[W - 2] = d[wide - 2]; d[W - 1] = d[wide - 1]; } } return true;
+    }
     bool Plain(UINT w, UINT h) {      // textura propia donde dejar la imagen
         D3D11_TEXTURE2D_DESC d{}; if (upload) upload->GetDesc(&d);
         if (d.Width != w || d.Height != h) { d = {w, h, 1, 1, DXGI_FORMAT_NV12, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE}; TRY(dev->CreateTexture2D(&d, nullptr, upload.put())); }
@@ -646,8 +654,9 @@ struct Renderer {
             if (ok) { at = reel->At(); return Views(reel->avc.tex, UINT(i)); }
             if (FAILED(dev->GetDeviceRemovedReason())) return false;      // la gráfica se ha reiniciado: no es culpa del vídeo
             Log(L"vídeo directo interrumpido (%s): sigue el lector de Windows", reel->avc.why); if (wcscmp(reel->avc.why, L"disco")) CfgPut(L"lector", film.substr(film.find_last_of(L'\\') + 1), L"1"); reel.reset(); srvs.clear(); srvTex = nullptr; if (!Video(film)) return false; }
+        if (lone) { at += LONGLONG(stride * skip * 1e7 / fps); return true; }      // el reloj sigue: es el que guía al sonido
         Com<IMFSample> s;
-        for (int i = 0; i < stride * skip; i++) if (!NextSample(s)) return false;
+        for (int i = 0; i < stride * skip && !lone; i++) if (!NextSample(s)) return false;
         Turn turno; Com<IMFMediaBuffer> buf; TRY(s->GetBufferByIndex(0, buf.put()));
         Com<IMFDXGIBuffer> dx; Com<ID3D11Texture2D> tex; UINT slice = 0;
         if (SUCCEEDED(buf->QueryInterface(dx.put()))) { TRY(dx->GetResource(IID_PPV_ARGS(tex.put()))); TRY(dx->GetSubresourceIndex(&slice)); soft = false;
@@ -657,11 +666,11 @@ struct Renderer {
         }
         else {      // esta gráfica no sabe descodificar el formato: lo hace el procesador y aquí solo se sube la imagen
             Com<IMFMediaType> t; UINT w = 0, h = 0; TRY(reader->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, t.put())); MFGetAttributeSize(t, MF_MT_FRAME_SIZE, &w, &h); soft = true;
-            if (!Plain(w, h)) return false;
-            Com<IMF2DBuffer> b2; BYTE* p; LONG pitch; DWORD len;
-            Com<IMF2DBuffer2> b3; BYTE* from; if (SUCCEEDED(buf->QueryInterface(b3.put())) && SUCCEEDED(b3->Lock2DSize(MF2DBuffer_LockFlags_Read, &p, &pitch, &from, &len))) { if (pitch > 0 && UINT64(p - from) + UINT64(pitch) * h * 3 / 2 <= len) ctx->UpdateSubresource(upload, 0, nullptr, p, pitch, 0); b3->Unlock2D(); }      // sin fiarse de que el descodificador haya dado toda la imagen
-            else if (SUCCEEDED(buf->QueryInterface(b2.put())) && SUCCEEDED(b2->Lock2D(&p, &pitch))) { ctx->UpdateSubresource(upload, 0, nullptr, p, pitch, 0); b2->Unlock2D(); }
-            else { TRY(buf->Lock(&p, nullptr, &len)); if (len >= w * h * 3 / 2) ctx->UpdateSubresource(upload, 0, nullptr, p, w, 0); buf->Unlock(); }
+            bool odd = (w | h) & 1; if (!Plain((w + 1) & ~1u, (h + 1) & ~1u)) return false;
+            Com<IMF2DBuffer> b2; BYTE* p; LONG pitch; DWORD len; auto lift = [&](size_t step, size_t have) { if (!odd) ctx->UpdateSubresource(upload, 0, nullptr, p, UINT(step), 0); else if (Evened(p, step, have, w, h, even)) ctx->UpdateSubresource(upload, 0, nullptr, even.data(), (w + 1) & ~1u, 0); };
+            Com<IMF2DBuffer2> b3; BYTE* from; if (SUCCEEDED(buf->QueryInterface(b3.put())) && SUCCEEDED(b3->Lock2DSize(MF2DBuffer_LockFlags_Read, &p, &pitch, &from, &len))) { if (pitch > 0 && UINT64(p - from) + UINT64(pitch) * h * 3 / 2 <= len) lift(pitch, len - size_t(p - from)); b3->Unlock2D(); }      // sin fiarse de que el descodificador haya dado toda la imagen
+            else if (SUCCEEDED(buf->QueryInterface(b2.put())) && SUCCEEDED(b2->Lock2D(&p, &pitch))) { if (pitch > 0) lift(pitch, size_t(pitch) * h * 3 / 2); b2->Unlock2D(); }
+            else { TRY(buf->Lock(&p, nullptr, &len)); if (UINT W = (w + 1) & ~1u; len >= W * (h + (h + 1) / 2)) lift(W, len); else if (len >= w * h * 3 / 2) lift(w, len); buf->Unlock(); }
             tex = upload;
         }
         if (!Views(tex, slice)) return false; held = s;    // la gráfica la lee al dibujar
@@ -899,7 +908,7 @@ static DWORD WINAPI RenderThread(void* p) {
     return 0;
 }
 
-static bool Swap(); static std::map<HWND, int> Checks;      // cuántas veces se ha mirado ya que nada tape el fondo
+static bool Swap(); static void Floors(); static std::map<HWND, int> Checks;      // cuántas veces se ha mirado ya que nada tape el fondo
 static LRESULT CALLBACK PlayerProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     if (G.saver) switch (m) {      // cualquier gesto cierra el salvapantallas
         case WM_MOUSEMOVE: { POINT p; GetCursorPos(&p); if (GetTickCount64() - G.born < 700) { G.rest = p; return 0; } if (std::abs(p.x - G.rest.x) + std::abs(p.y - G.rest.y) < 12) return 0; TerminateProcess(GetCurrentProcess(), 0); return 0; }
@@ -920,7 +929,7 @@ static LRESULT CALLBACK PlayerProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             if (view && !over) SetWindowPos(w, view, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); if (back && under) SetWindowPos(back, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         } else { KillTimer(w, 2); HEAP_OPTIMIZE_RESOURCES_INFORMATION o{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION}; HeapSetInformation(nullptr, HeapOptimizeResources, &o, sizeof o); SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1); }
         return 0;
-    case WMA_TUNE: if (wp) HushSound(wp == 1); ReadFx(); TuneSound(); return 0;
+    case WMA_TUNE: if (wp) HushSound(wp == 1); if (lp) Floors(); ReadFx(); TuneSound(); return 0;      // lp: ha cambiado el sitio de la barra de tareas
     case WMA_SWAP: return Swap();
     case WMA_PAUSE: {
         LARGE_INTEGER q; QueryPerformanceCounter(&q); G.wokeAt = q.QuadPart; InterlockedExchange(&G.hidden, (LONG)wp); LONG all = 0; for (auto& s : G.src) all |= s.mask; if (((LONG)wp & all) == all) ResetEvent(G.link.seen); else SetEvent(G.link.seen);
@@ -950,6 +959,11 @@ static std::vector<Source> Plan(const std::vector<Monitor>& mons) {
         s->out.push_back(std::move(o)); s->mask |= 1 << i;
     }
     return src;
+}
+// Dónde se apoyan las barras de música. Se cambia sobre la marcha: preparar otra vez el fondo solo por esto sería volver a empezarlo.
+static void Floors() {
+    auto plan = Plan(Monitors()); if (G.saver || plan.size() != G.plan.size()) return; for (size_t i = 0; i < plan.size(); i++) if (plan[i].mask != G.plan[i].mask) return;
+    Turn turno; for (size_t i = 0; i < plan.size(); i++) for (size_t k = 0; k < plan[i].out.size(); k++) G.src[i].out[k].floor = G.plan[i].out[k].floor = plan[i].out[k].floor;
 }
 static bool Swap() {      // solo si las pantallas y su reparto siguen igual; si no, el vigilante abre otro reproductor
     auto plan = Plan(Monitors()); if (G.saver || G.pending > 0 || plan.size() != G.plan.size()) return false;
@@ -1013,7 +1027,7 @@ struct Stage {
     int gen = 0, got = -1, frame = 0; bool ok = false; std::vector<LayerBox> boxes; double time = 0; float cost = 0;      // lo que contesta el hilo
     std::wstring did; UINT dw = 0, dh = 0; std::unique_ptr<Renderer> r; std::wstring rid; std::shared_ptr<const Creation> rdoc, rtouch; Renderer::Rt out; double last = 0, owed = 0, t = 0, next = 0, hid = 0; std::wstring tid;      // solo del hilo; out la lee también la ventana
 };
-static struct { HANDLE wake = nullptr; HWND tell = nullptr; SRWLOCK lock = SRWLOCK_INIT; std::vector<Stage*> all; volatile LONG told = 0, warm = 0; bool quiet = false, warmUp = false, listen = false, empty = true, tidy = false; SRWLOCK work = SRWLOCK_INIT; } TH;      // work: tomado mientras se dibuja; empty: no queda nada que soltar
+static struct { HANDLE wake = nullptr; HWND tell = nullptr; SRWLOCK lock = SRWLOCK_INIT; std::vector<Stage*> all; volatile LONG told = 0, warm = 0; bool quiet = false, warmUp = false, listen = false, empty = true, tidy = false; SRWLOCK work = SRWLOCK_INIT; Com<ID3D11Query> done; } TH;      // done: avisa de que la gráfica ha acabado la imagen; work: tomado mientras se dibuja; empty: no queda nada que soltar
 static double Clock() { static LARGE_INTEGER f; if (!f.QuadPart) QueryPerformanceFrequency(&f); LARGE_INTEGER q; QueryPerformanceCounter(&q); return double(q.QuadPart) / f.QuadPart; }
 static bool Rehearse(Stage& g, const std::wstring& id, const std::shared_ptr<const Creation>& doc, const std::shared_ptr<const Creation>& touch) {      // deja listo lo que haya que dibujar, aprovechando lo que ya estaba
     std::vector<Surface> big(1); big[0].cw = 1920; big[0].ch = 1080; auto actor = [] { auto r = std::make_unique<Renderer>(); r->live = r->trial = true; return r; };
@@ -1031,7 +1045,9 @@ static void Perform(Stage& g, double now) {
     double dt = std::clamp(now - g.last, 0., .2); g.last = now; if (w < 16 || h < 16 || (!doc && id.empty())) return; TH.empty = false; bool ok = (doc || id != L"original") && Rehearse(g, id, doc, touch); auto fail = [&] { AcquireSRWLockExclusive(&g.lock); g.ok = false; g.got = want; ReleaseSRWLockExclusive(&g.lock); }; if (!ok) { fail(); return; }
     auto& r = *g.r; if (relook && !doc) r.lively = !CfgIn(L"vida", id).empty(); if (relook && !doc) r.Paint(plain ? Look{} : LookOf(id)); if (clock >= 0) g.t = clock; else if (play) g.t += dt * rate; if (r.isVideo && play) { g.owed += dt * r.fps * rate; if (g.owed >= 1) { if (!r.Fetch(std::min(4, int(g.owed)))) { fail(); return; } g.owed -= int(g.owed); } }
     if (!g.out.t || g.out.w != w || g.out.h != h) { Renderer::Rt n; if (!r.Room(n, w, h)) { fail(); return; } AcquireSRWLockExclusive(&g.lock); g.out = n; g.gen++; ReleaseSRWLockExclusive(&g.lock); }
-    Surface s; s.fit = fit; s.floor = h; s.w = s.cw = w; s.h = s.ch = h; s.rtv = g.out.r; double k = 1 - std::exp(-dt * 6), t0 = Clock(); { Turn turno; r.ctx->ClearState(); r.Use(s); r.mz += ((in && G.mouse ? 1 : 0) - r.mz) * k; r.mouse[0] = mx * 2 - 1; r.mouse[1] = 1 - my * 2; r.mouse[2] = float(r.mz); r.pressed = in && GetAsyncKeyState(VK_LBUTTON) < 0; r.DrawAll(kStartTime + g.t); r.ctx->ClearState(); } double spent = Clock() - t0;
+    Surface s; s.fit = fit; s.floor = h; s.w = s.cw = w; s.h = s.ch = h; s.rtv = g.out.r; double k = 1 - std::exp(-dt * 6), t0 = Clock(); { Turn turno; r.ctx->ClearState(); r.Use(s); r.mz += ((in && G.mouse ? 1 : 0) - r.mz) * k; r.mouse[0] = mx * 2 - 1; r.mouse[1] = 1 - my * 2; r.mouse[2] = float(r.mz); r.pressed = in && GetAsyncKeyState(VK_LBUTTON) < 0; r.DrawAll(kStartTime + g.t); r.ctx->ClearState(); if (D3D11_QUERY_DESC ask{D3D11_QUERY_EVENT}; TH.done || SUCCEEDED(G.dev->CreateQuery(&ask, TH.done.put()))) { r.ctx->End(TH.done); r.ctx->Flush(); } } double spent = Clock() - t0;
+    // Se espera a que esté dibujada de verdad, y sin ocupar la gráfica: encargar otra antes llena la cola, y entonces los botones esperan a la cola entera.
+    for (double end = Clock() + 1; TH.done && r.ctx->GetData(TH.done, nullptr, 0, 0) == S_FALSE && Clock() < end;) Sleep(1);
     AcquireSRWLockExclusive(&g.lock); g.ok = true; g.got = want; g.frame++; g.boxes = r.top && !doc ? r.top->boxes : r.boxes; if (auto& w = r.top && !doc ? r.top->shop : r.shop) { g.said.clear(); for (auto& h : w->hands) if (h->m.broken || !h->m.said.empty()) g.said.push_back({h->layer, h->was.code, {h->m.fault.line, h->m.broken ? h->m.fault.what : L"", h->m.said}}); } g.did = doc ? L"*" : id; g.dw = w; g.dh = h; g.time = g.t; g.cost += (float(spent * 1000) - g.cost) * .1f; ReleaseSRWLockExclusive(&g.lock); if (TH.tell && !InterlockedExchange(&TH.told, 1)) PostMessageW(TH.tell, WMA_FRAME, 0, 0);
 }
 // Lo que hace un rato que no se ve suelta su dibujante, y si no queda nada a la vista se devuelve todo lo prescindible.
@@ -1048,9 +1064,10 @@ static DWORD WINAPI Theatre(void*) {
         std::vector<Stage*> now_; AcquireSRWLockExclusive(&TH.lock); for (auto it = TH.all.begin(); it != TH.all.end();) if ((*it)->gone) { delete *it; it = TH.all.erase(it); } else now_.push_back(*it++); ReleaseSRWLockExclusive(&TH.lock);
         AcquireSRWLockExclusive(&TH.work); double t = Clock(), next = 1e18; bool any = false, hears = TH.listen || G.style > 0; for (auto g : now_) { AcquireSRWLockShared(&g->lock); bool show = g->show && !TH.quiet && G.dev, news = g->want != g->got; double per = 1. / std::max(1, g->fps); ReleaseSRWLockShared(&g->lock); if (!show) { g->last = t; if (!g->hid) g->hid = t; continue; } g->hid = 0; any = true; if (g->r) hears |= g->r->Ears(); if (news || t >= g->next) { Perform(*g, t); g->next = std::max(t + per * .5, g->next + per); if (g->next < t) g->next = t + per;
                 // Lo que no se mueve, o está en pausa, no se vuelve a dibujar; y lo que no se puede abrir no se reintenta en cada imagen.
-                AcquireSRWLockShared(&g->lock); bool ok = g->ok, play = g->play, timed = g->clock >= 0, more = g->want != g->got; ReleaseSRWLockShared(&g->lock); bool watch = false; double calm = !ok ? 1 : timed || !g->r || more ? 0 : !play ? 2 : g->r->Calm(&watch); if (calm > .1 && !watch && !more) g->next = t + std::min(calm, 3.); } next = std::min(next, g->next); }
+                AcquireSRWLockShared(&g->lock); bool ok = g->ok, play = g->play, timed = g->clock >= 0, more = g->want != g->got; ReleaseSRWLockShared(&g->lock); bool watch = false; double calm = !ok ? 1 : timed && g->rate == 0 && !more ? 3 : timed || !g->r || more ? 0 : !play ? 2 : g->r->Calm(&watch); if (calm > .1 && !watch && !more) g->next = t + std::min(calm, 3.); } next = std::min(next, g->next); }
         // tidy: acabadas las muestras, los 94 efectos sobran; los que se usen se vuelven a crear al momento.
-        bool left = Sweep(now_, t, any); if (std::exchange(TH.tidy, false) && G.dev) { AcquireSRWLockExclusive(&Sh.lock); Sh.fx.clear(); ReleaseSRWLockExclusive(&Sh.lock); { Turn turno; G.ctx->ClearState(); G.ctx->Flush(); } HEAP_OPTIMIZE_RESOURCES_INFORMATION o{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION}; HeapSetInformation(nullptr, HeapOptimizeResources, &o, sizeof o); SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1); } ReleaseSRWLockExclusive(&TH.work);
+        next = std::max(next, Clock() + (Clock() - t) * .5); bool left = Sweep(now_, t, any);      // un tercio del tiempo, libre para la ventana: con una gráfica lenta no le quedaba nada
+        if (std::exchange(TH.tidy, false) && G.dev) { AcquireSRWLockExclusive(&Sh.lock); Sh.fx.clear(); ReleaseSRWLockExclusive(&Sh.lock); { Turn turno; G.ctx->ClearState(); G.ctx->Flush(); } HEAP_OPTIMIZE_RESOURCES_INFORMATION o{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION}; HeapSetInformation(nullptr, HeapOptimizeResources, &o, sizeof o); SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1); } ReleaseSRWLockExclusive(&TH.work);
         if (bool on = any && hears; on != heard) { heard = on; if (on && !ears) { ears = true; StartSound(&G.link); } if (on) SetEvent(G.link.seen); else { ResetEvent(G.link.seen); G.link.heard = {}; } }      // solo se escucha si hay a la vista algo que siga a la música
         if (next > 1e17) { WaitForSingleObject(TH.wake, left ? 1000 : INFINITE); continue; } LARGE_INTEGER d; d.QuadPart = -LONGLONG(std::max(0., next - Clock()) * 1e7) - 1; SetWaitableTimer(timer, &d, 0, nullptr, nullptr, FALSE); HANDLE w[] = {TH.wake, timer}; WaitForMultipleObjects(2, w, FALSE, 1000);
     }
@@ -1058,7 +1075,7 @@ static DWORD WINAPI Theatre(void*) {
 // La ventana presta su gráfica, o la retira (nulo) antes de soltarla.
 void StageLend(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID2D1Multithread* lock) {
     AcquireSRWLockExclusive(&TH.work); AcquireSRWLockExclusive(&TH.lock); for (auto g : TH.all) { g->r.reset(); g->rid.clear(); g->rdoc.reset(); g->rtouch.reset(); AcquireSRWLockExclusive(&g->lock); g->out = {}; g->gen++; g->ok = false; g->got = -1; ReleaseSRWLockExclusive(&g->lock); } ReleaseSRWLockExclusive(&TH.lock); AcquireSRWLockExclusive(&Sh.lock); Sh.Clear(); ReleaseSRWLockExclusive(&Sh.lock); PixelShop::Clear();
-    G.dev.reset(); G.ctx.reset(); G.outer = nullptr; if (dev) { dev->AddRef(); *G.dev.put() = dev; ctx->AddRef(); *G.ctx.put() = ctx; G.outer = lock; G.slow = false; Com<ID3D11VideoDevice> v; Com<IDXGIDevice> dd; Com<IDXGIAdapter> a; DXGI_ADAPTER_DESC q{}; if (SUCCEEDED(dev->QueryInterface(dd.put())) && SUCCEEDED(dd->GetAdapter(a.put()))) a->GetDesc(&q); G.slow = q.VendorId == 0x1414; G.decodes = !G.slow && SUCCEEDED(dev->QueryInterface(v.put())); Com<ID3D10Multithread> mt; if (SUCCEEDED(dev->QueryInterface(mt.put()))) mt->SetMultithreadProtected(TRUE); }
+    TH.done.reset(); G.dev.reset(); G.ctx.reset(); G.outer = nullptr; if (dev) { dev->AddRef(); *G.dev.put() = dev; ctx->AddRef(); *G.ctx.put() = ctx; G.outer = lock; G.slow = false; Com<ID3D11VideoDevice> v; Com<IDXGIDevice> dd; Com<IDXGIAdapter> a; DXGI_ADAPTER_DESC q{}; if (SUCCEEDED(dev->QueryInterface(dd.put())) && SUCCEEDED(dd->GetAdapter(a.put()))) a->GetDesc(&q); G.slow = q.VendorId == 0x1414; G.decodes = !G.slow && SUCCEEDED(dev->QueryInterface(v.put())); Com<ID3D10Multithread> mt; if (SUCCEEDED(dev->QueryInterface(mt.put()))) mt->SetMultithreadProtected(TRUE); }
     ReleaseSRWLockExclusive(&TH.work); if (TH.wake) SetEvent(TH.wake);
 }
 StageNote StageSays(Stage* g, int layer, const std::string& code) { StageNote r; if (!g) return r; AcquireSRWLockShared(&g->lock); for (auto& s : g->said) if (s.layer == layer && s.code == code) { r = s.note; break; } ReleaseSRWLockShared(&g->lock); return r; }
@@ -1077,6 +1094,7 @@ void StageId(Stage* g, const std::wstring& id, std::shared_ptr<const Creation> t
 void StageDoc(Stage* g, std::shared_ptr<const Creation> c) { Ask(g, [&](Stage& s) { s.doc = c; }); }
 void StageSize(Stage* g, UINT w, UINT h) { if (g->w == w && g->h == h) return; Ask(g, [&](Stage& s) { s.w = w; s.h = h; }); }
 void StageFit(Stage* g, int fit) { if (g->fit != fit) Ask(g, [fit](Stage& s) { s.fit = fit; }); }
+void StagePace(Stage* g, int fps) { g->fps = fps; }
 void StagePlain(Stage* g, bool on) { if (g->plain != on) Ask(g, [on](Stage& s) { s.plain = on; s.relook = true; }); }
 void StageShow(Stage* g, bool on) { if (g->show == on) return; g->show = on; SetEvent(TH.wake); }
 void StageTime(Stage* g, double clock, bool play, double rate) { AcquireSRWLockExclusive(&g->lock); bool woke = g->play != play; g->clock = clock; g->play = play; g->rate = rate; if (woke) g->want++; ReleaseSRWLockExclusive(&g->lock); if (woke && TH.wake) SetEvent(TH.wake); }
