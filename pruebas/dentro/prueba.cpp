@@ -1,4 +1,4 @@
-// Comprueba src/dentro.h con las muestras del servidor y con miles de copias estropeadas: ninguna puede colarse con algo añadido ni hacer que se lea fuera.
+// Comprueba src/dentro.h con las muestras de la carpeta «muestras», iguales que las del servidor, y con miles de copias estropeadas: ninguna puede colarse con algo añadido ni hacer que se lea fuera.
 // Uso: prueba <carpeta de muestras>; con «--lista», lee «tipo archivo» de la entrada y dice 1 o 0 de cada uno, para compararlo con el servidor.
 #include "../../src/dentro.h"
 #include <cstdio>
